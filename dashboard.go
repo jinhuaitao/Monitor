@@ -70,3 +70,37 @@ func dashboardHandler(c *gin.Context) {
 		"GuestNodes": guestNodes,
 	})
 }
+
+// guestHandler 渲染游客专属公开页（guest.html）。
+//
+// 游客与管理员不再共用控制台页面：游客拿到的是一个只读的精简视图 ——
+// 汇总指标 + 脱敏节点列表，没有任何管理入口与敏感配置。
+// 数据层脱敏仍由 /api/stats 负责（IP→Hidden、网卡地址清空），
+// 这里只保证"页面本身"不含管理员元素。
+func guestHandler(c *gin.Context) {
+	t, _ := template.New("g").Parse(htmlGuest)
+
+	globalConfig.RLock()
+	theme := globalConfig.SiteTheme
+	guestNodes := globalConfig.GuestNodes
+	bgType := globalConfig.BgType
+	bgUrl := globalConfig.BgCustomURL
+	bgBlur := globalConfig.BgBlur
+	cardOp := globalConfig.CardOpacity
+	globalConfig.RUnlock()
+
+	// 外观（背景）通过 CSS 变量注入，复用控制台同一套视觉风格
+	if bgType == "" {
+		bgType = "default"
+	}
+
+	t.Execute(c.Writer, map[string]interface{}{
+		"Theme":       theme,
+		"Version":     displayVersion(),
+		"GuestNodes":  guestNodes,
+		"BgType":      bgType,
+		"BgCustomURL": bgUrl,
+		"BgBlur":      bgBlur,
+		"CardOpacity": cardOp,
+	})
+}

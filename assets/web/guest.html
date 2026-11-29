@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="{{ .Theme }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Hub Monitor · 状态监控</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="theme-color" content="#f7f8fa">
+<meta name="apple-mobile-web-app-title" content="Hub Monitor">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/app.css">
+<style>
+/* ====== 游客公开页专属补充（复用 app.css 的变量与卡片体系） ====== */
+.guest-topbar{display:flex;align-items:center;gap:12px;padding:14px 22px;border-bottom:1px solid var(--border);
+  background:var(--surface);position:sticky;top:0;z-index:10}
+.guest-brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:16px}
+.guest-brand small{display:block;font-size:10px;font-weight:600;letter-spacing:.8px;color:var(--text-3)}
+.guest-main{max-width:1180px;margin:0 auto;padding:22px 20px 40px}
+.guest-section-title{font-size:14px;font-weight:800;margin:26px 0 12px;display:flex;align-items:center;gap:8px}
+.guest-section-title small{font-weight:600;color:var(--text-3);font-size:11px}
+.rank-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+.rank-item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;background:var(--surface-2);margin-bottom:8px}
+.rank-item .rk-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:13px}
+.rank-item .rk-bar{height:6px;border-radius:4px;background:var(--surface-2);overflow:hidden;flex:1;max-width:120px}
+.rank-item .rk-bar i{display:block;height:100%;border-radius:4px}
+.rank-item .rk-val{font-family:var(--mono);font-size:12px;font-weight:700;min-width:52px;text-align:right}
+.guest-empty{padding:40px 20px;text-align:center;color:var(--text-3)}
+.guest-empty .ic{font-size:34px;margin-bottom:8px}
+.guest-foot{margin-top:34px;padding-top:16px;border-top:1px solid var(--border);
+  display:flex;justify-content:space-between;align-items:center;color:var(--text-3);font-size:12px;flex-wrap:wrap;gap:10px}
+@media (max-width:640px){.guest-topbar{padding:12px 14px}.guest-main{padding:16px 12px 32px}}
+</style>
+</head>
+<body>
+<div id="bg-layer"></div>
+
+<!-- ========== 游客顶栏 ========== -->
+<header class="guest-topbar">
+  <div class="guest-brand">⚡ Hub Monitor<small>PUBLIC STATUS · v{{ .Version }}</small></div>
+  <div style="flex:1"></div>
+  <button class="btn btn-sm btn-ghost" id="gRefresh" title="刷新数据">🔄 刷新</button>
+  <button class="btn btn-sm btn-ghost" id="gTheme" title="切换明暗主题">🌓</button>
+  <a class="btn btn-sm btn-primary" href="/login">🔐 管理员登录</a>
+</header>
+
+<main class="guest-main">
+
+  <!-- 概览指标 -->
+  <div class="guest-section-title">📊 服务概览 <small>数据每 10 秒自动刷新</small></div>
+  <div class="kpi-grid" id="gKpi"></div>
+
+  {{ if .GuestNodes }}
+  <!-- 节点状态 -->
+  <div class="guest-section-title">🛰️ 节点状态 <small id="gNodeSub"></small></div>
+  <div id="gNodes"></div>
+
+  <!-- 资源排行 -->
+  <div class="guest-section-title">📈 资源占用排行 <small>在线节点按使用率排序</small></div>
+  <div class="rank-cols">
+    <div class="card"><div class="card-body">
+      <div class="guest-section-title" style="margin:0 0 10px">⚙️ CPU 使用率 Top</div>
+      <div id="gRankCpu"></div>
+    </div></div>
+    <div class="card"><div class="card-body">
+      <div class="guest-section-title" style="margin:0 0 10px">🧠 内存使用率 Top</div>
+      <div id="gRankMem"></div>
+    </div></div>
+  </div>
+  {{ else }}
+  <div class="card" style="margin-top:26px"><div class="card-body">
+    <div class="guest-empty"><div class="ic">🔒</div>
+      <div class="t" style="font-weight:700;color:var(--text-1)">节点详情未公开</div>
+      <div class="s" style="font-size:12px;margin-top:4px">管理员已在设置中关闭「游客可见节点页」，此处仅展示汇总指标。</div>
+    </div>
+  </div></div>
+  {{ end }}
+
+  <footer class="guest-foot">
+    <span>Powered by Hub Monitor · {{ .Version }}</span>
+    <a href="/login" style="color:var(--brand);font-weight:600">管理员登录 →</a>
+  </footer>
+</main>
+
+<script>
+/* 游客页配置注入（来自 Go 模板），guest.js 依赖 window.GCFG */
+window.GCFG={
+  theme:'{{ .Theme }}',
+  bgType:'{{ .BgType }}',bgUrl:'{{ .BgCustomURL }}',bgBlur:{{ .BgBlur }},
+  guestNodes:{{ if .GuestNodes }}true{{ else }}false{{ end }},
+  version:'{{ .Version }}'
+};
+</script>
+<script src="/assets/guest.js" defer></script>
+</body>
+</html>

@@ -139,12 +139,24 @@ func runServer(port string) {
 		c.Header("Cache-Control", "public, max-age=3600")
 		c.Data(http.StatusOK, "text/css; charset=utf-8", appCSS)
 	})
+	// 游客公开页脚本（只读快照渲染，不含任何管理逻辑）
+	r.GET("/assets/guest.js", func(c *gin.Context) {
+		c.Header("Cache-Control", "public, max-age=3600")
+		c.Data(http.StatusOK, "application/javascript; charset=utf-8", guestJS)
+	})
 
+	// 访客与管理员看到的是两套完全不同的页面：
+	//   - 游客 → guest.html（只读公开页：汇总指标 + 脱敏节点列表）
+	//   - 管理员 → index.html（完整控制台）
 	r.GET("/", func(c *gin.Context) {
 		var cnt int64
 		db.Model(&User{}).Count(&cnt)
 		if cnt == 0 {
 			c.Redirect(302, "/setup")
+			return
+		}
+		if !isAdminSession(c) {
+			guestHandler(c)
 			return
 		}
 		dashboardHandler(c)

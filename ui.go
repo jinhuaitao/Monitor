@@ -20,8 +20,14 @@ var htmlDashboard string
 //go:embed assets/web/login.html
 var htmlLogin string
 
+//go:embed assets/web/guest.html
+var htmlGuest string
+
 //go:embed assets/web/app.js
 var appJS []byte
 
 //go:embed assets/web/app.css
 var appCSS []byte
+
+//go:embed assets/web/guest.js
+var guestJS []byte
