@@ -204,6 +204,7 @@ func runAlertScan() {
 	}
 
 	seen := make(map[string]bool, len(snapshot))
+	scanTime := time.Now()
 	for _, s := range snapshot {
 		n := meta[s.AgentID]
 		seen[s.AgentID] = true
@@ -222,10 +223,10 @@ func runAlertScan() {
 			display = s.AgentID
 		}
 
-		// 维护模式 / 静音：直接跳过检测。
+		// 维护模式 / 静音 / 维护窗口：直接跳过检测。
 		// 这里刻意【不】清除已有告警状态 —— 否则维护结束的那一刻会立刻
 		// 重新触发一轮"离线告警"，比不静音还吵。
-		if n.Maintenance || n.AlertMuted {
+		if n.Maintenance || n.AlertMuted || inMaintenance(s.AgentID, scanTime) {
 			continue
 		}
 

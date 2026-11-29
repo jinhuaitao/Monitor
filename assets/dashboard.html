@@ -435,6 +435,15 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
         <span class="side-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
         <span class="side-label">事件流</span>
       </button>
+      <button class="side-link" data-view="sla">
+        <span class="side-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 6L9 17l-5-5"/></svg></span>
+        <span class="side-label">可用性 SLA</span>
+      </button>
+      <button class="side-link" data-view="maintenance">
+        <span class="side-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg></span>
+        <span class="side-label">维护窗口</span>
+        <span class="side-badge" id="navMaintCount" style="display:none">0</span>
+      </button>
       <button class="side-link" data-view="diagnostics">
         <span class="side-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg></span>
         <span class="side-label">健康诊断</span>
@@ -559,12 +568,27 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
           <div><h1 class="page-title">性能分析</h1><p class="page-desc">历史趋势 · 资源分布 · 网络延迟</p></div>
           <div class="page-actions"><select class="select select-sm" id="analyticsNode"><option value="">全部节点（均值）</option></select></div>
         </div>
+        <div class="stat-row" id="analyticsSla" style="display:none"></div>
         <div class="chart-grid">
           <div class="card"><div class="card-head"><h3 class="card-title">CPU 使用率</h3></div><div class="card-body"><div class="chart-box sm"><canvas id="chartCpu"></canvas></div></div></div>
           <div class="card"><div class="card-head"><h3 class="card-title">内存使用率</h3></div><div class="card-body"><div class="chart-box sm"><canvas id="chartMem"></canvas></div></div></div>
           <div class="card"><div class="card-head"><h3 class="card-title">磁盘使用率</h3></div><div class="card-body"><div class="chart-box sm"><canvas id="chartDisk"></canvas></div></div></div>
           <div class="card"><div class="card-head"><h3 class="card-title">网络延迟</h3></div><div class="card-body"><div class="chart-box sm"><canvas id="chartPing"></canvas></div></div></div>
         </div>
+      </section>
+
+      <!-- ========== SLA ========== -->
+      <section class="view" id="view-sla">
+        <div class="page-head"><div><h1 class="page-title">可用性 SLA</h1><p class="page-desc">基于逐分钟在线状态采样的可用率统计</p></div><div class="page-actions"><button class="btn btn-sm" id="slaRefresh">🔄 刷新</button></div></div>
+        <div class="stat-row" id="slaStats"></div>
+        <div class="card"><div class="card-head"><h3 class="card-title">📊 各节点可用率</h3></div><div class="card-body" style="padding:0"><div class="table-wrap" style="border:none;border-radius:0"><table class="data"><thead><tr><th>节点</th><th>24 小时</th><th>7 天</th><th>30 天</th><th>采样点</th></tr></thead><tbody id="slaBody"></tbody></table></div></div></div>
+      </section>
+
+      <!-- ========== 维护窗口 ========== -->
+      <section class="view" id="view-maintenance">
+        <div class="page-head"><div><h1 class="page-title">维护窗口</h1><p class="page-desc">计划内维护自动抑制告警，结束后自动恢复</p></div><div class="page-actions"><button class="btn btn-primary btn-sm" onclick="openMaintDialog()">＋ 新建窗口</button></div></div>
+        <div class="hint-box">在窗口内，节点的告警检测会被跳过（历史记录与实时数据仍正常）。支持一次性、每日、每周三种周期，时段可跨午夜。</div>
+        <div class="card"><div class="card-body" style="padding:0"><div class="table-wrap" style="border:none;border-radius:0"><table class="data"><thead><tr><th>名称</th><th>范围</th><th>类型</th><th>时段</th><th>原因</th><th>状态</th><th>操作</th></tr></thead><tbody id="maintBody"></tbody></table></div></div></div>
       </section>
 
       <!-- ========== 告警中心 ========== -->
@@ -725,7 +749,7 @@ function applyBackground(){var l=$('bg-layer');if(!l)return;l.className='';l.sty
   else if(CFG.bgType==='custom'&&CFG.bgUrl){l.style.backgroundImage='url('+CFG.bgUrl+')';l.classList.add('wallpaper')}}
 
 /* ---------- 路由 ---------- */
-var VIEW_NAMES={dashboard:'概览',nodes:'节点',analytics:'分析',alerts:'告警中心',events:'事件流',diagnostics:'健康诊断',settings:'系统设置'};
+var VIEW_NAMES={dashboard:'概览',nodes:'节点',analytics:'分析',alerts:'告警中心',events:'事件流',sla:'可用性 SLA',maintenance:'维护窗口',diagnostics:'健康诊断',settings:'系统设置'};
 function navigate(view,panel){
   if(!VIEW_NAMES[view])view='dashboard';
   S.view=view;if(panel)S.panel=panel;
@@ -743,6 +767,8 @@ function loadView(view){
   if(view==='analytics'){renderAnalytics()}
   if(view==='alerts'){loadAlerts(true)}
   if(view==='events'){loadEvents(true)}
+  if(view==='sla'){loadSLA()}
+  if(view==='maintenance'){loadMaintenance()}
   if(view==='diagnostics'){loadDiag(true)}
   if(view==='settings'){renderSettings();loadPanel(S.panel,true)}
 }
@@ -992,17 +1018,21 @@ function loadDetailCharts(id){
   }).catch(function(){});
 }
 function toggleMeta(id,key,val){
-  post('/api/settings/node_meta',{id:id}).then(function(r){
-    return fetch('/api/settings/node_meta',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'id='+encodeURIComponent(id)+'&'+key+'='+(val?1:0)});
-  }).then(function(){if(S.nodes[id])S.nodes[id][key]=val;toast('已'+(val?'开启':'关闭'),'ok');renderNodes()}).catch(function(){toast('操作失败','err')});
+  // 一次请求即可：早期版本先发了一个只有 id 的空请求（后端 400），再发真正的请求
+  post('/api/settings/node_meta',{id:id,[key]:val?1:0}).then(check).then(function(){
+    if(S.nodes[id])S.nodes[id][key]=val;
+    toast('已'+(val?'开启':'关闭'),'ok');
+    renderNodes();
+    if(detailId===id){panelLoaded.nodes=0;if(S.view==='settings')renderSettingsNodes()}
+  }).catch(function(){toast('操作失败','err')});
 }
 
 /* ---------- 分析页 ---------- */
 function renderAnalytics(){
   var sel=$('analyticsNode');
   if(sel&&!sel.dataset.ready){sel.innerHTML='<option value="">全部节点（均值）</option>'+Object.keys(S.nodes).map(function(id){return '<option value="'+esc(id)+'">'+esc(S.nodes[id].name||id)+'</option>'}).join('');sel.dataset.ready='1'}
-  var id=sel?sel.value:'',url=id?'/api/history/full?id='+encodeURIComponent(id):'/api/history/overview';
-  if(!id){renderAnalyticsFromStats();return}
+  var id=sel?sel.value:'';
+  if(!id){loadOverviewHistory();loadSLA(true);return}
   fetch('/api/history/full?id='+encodeURIComponent(id)).then(function(r){return r.json()}).then(function(d){
     var dark=document.documentElement.getAttribute('data-theme')==='dark';
     var prep=function(l){var r=(l||[]).slice().reverse();return {l:r.map(function(x){return new Date(x.time).toLocaleTimeString()}),v:r.map(function(x){return x.val})}};
@@ -1068,22 +1098,80 @@ function renderEvents(){
   }).join('');
 }
 
-/* ---------- 健康诊断 ---------- */
-function renderDiag(){
-  var d=S.diag;if(!d)return;
-  $('diagTime').textContent='检测于 '+(d.checked_at||'—');
-  $('diagSummary').innerHTML=[['ok','正常',d.ok,0],['warn','警告',d.warn,1],['error','异常',d.error,2]].map(function(x){
-    var c=['var(--success)','var(--warning)','var(--danger)'][x[3]];
-    return '<div class="diag-chip"><div class="k">'+x[1]+'</div><div class="v" style="color:'+c+'">'+x[2]+'</div></div>';
-  }).join('');
-  $('diagList').innerHTML=(d.items||[]).map(function(it){
-    var st=it.status==='ok'?'ok':it.status==='warn'?'warn':'err';
-    var ic={ok:'✓',warn:'!',err:'×'}[st];
-    return '<div class="diag-item"><span class="diag-ic '+st+'">'+ic+'</span><div class="diag-body">'+
-      '<div class="diag-name">'+esc(it.name)+'</div><div class="diag-msg">'+esc(it.message)+'</div>'+
-      (it.hint?'<div class="diag-hint">💡 '+esc(it.hint)+'</div>':'')+'</div></div>';
-  }).join('');
+/* ---------- 真实历史聚合 ---------- */
+function loadOverviewHistory(){
+  var sel=$('rangeSelect'),m=sel?+sel.value:60;
+  fetch('/api/history/overview?minutes='+m).then(function(r){return r.json()}).then(function(d){
+    var items=d.items||[];
+    if(!items.length){toast('该时间范围内暂无历史数据','warn');return}
+    var dark=document.documentElement.getAttribute('data-theme')==='dark';
+    var labels=items.map(function(x){return x.time});
+    var mk=function(label,key,color,fill){return {label:label,data:items.map(function(x){return x[key]}),borderColor:color,borderWidth:2,pointRadius:0,pointHoverRadius:3,tension:.35,fill:!!fill,backgroundColor:color+'18'}};
+    if(S.charts.res)S.charts.res.destroy();
+    S.charts.res=new Chart($('chartResources').getContext('2d'),{type:'line',data:{labels:labels,datasets:[mk('CPU %','cpu','#2563eb'),mk('内存 %','mem','#7c3aed'),mk('磁盘 %','disk','#d97706')]},options:chartOpt(dark,100)});
+    $('trendUpdated').textContent=items.length+' 个采样点 · 来自数据库';
+    // 分析页三张图也用真实历史
+    [['chartCpu','cpu','#2563eb','CPU %'],['chartMem','mem','#7c3aed','内存 %'],['chartDisk','disk','#d97706','磁盘 %']].forEach(function(c){
+      if(S.charts[c[0]])S.charts[c[0]].destroy();
+      S.charts[c[0]]=new Chart($(c[0]).getContext('2d'),{type:'line',data:{labels:labels,datasets:[mk(c[3],c[1],c[2],true)]},options:chartOpt(dark,100)});
+    });
+    if(S.charts.chartPing)S.charts.chartPing.destroy();
+    S.charts.chartPing=new Chart($('chartPing').getContext('2d'),{type:'line',data:{labels:labels,datasets:[mk('延迟 ms','ping','#059669',true)]},options:chartOpt(dark)});
+  }).catch(function(){});
 }
+
+/* ---------- SLA ---------- */
+function loadSLA(inAnalytics){
+  fetch('/api/sla').then(function(r){return r.json()}).then(function(d){
+    var h24=d.h24||{},h168=d.h168||{},h720=d.h720||{};
+    var cards=[
+      ['最近 24 小时',h24.overall||0,'var(--success)'],['最近 7 天',h168.overall||0,'var(--info)'],['最近 30 天',h720.overall||0,'var(--purple)']
+    ];
+    var html=cards.map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+one(x[1])+'%</div><div class="s"><span style="display:inline-block;width:60px;height:4px;background:var(--surface-3);border-radius:99px;vertical-align:middle"><i style="display:block;height:100%;width:'+Math.min(100,x[1])+'%;background:'+x[2]+';border-radius:99px"></i></span></div></div>'}).join('');
+    $('slaStats').innerHTML=html;
+    var a=$('analyticsSla');if(a){a.style.display='';a.innerHTML=html}
+    var ns=(h24.nodes||[]).slice().sort(function(x,y){return x.sla-y.sla});
+    $('slaBody').innerHTML=ns.length?ns.map(function(n){
+      var v=one(n.sla),c=v>=99?'var(--success)':v>=95?'var(--warning)':'var(--danger)';
+      return '<tr><td class="name">'+esc(n.name||n.agent_id)+'</td><td class="mono" style="color:'+c+';font-weight:700">'+v+'%</td><td class="mono">'+one((h168.nodes||[]).filter(function(x){return x.agent_id===n.agent_id})[0]?.sla||0)+'%</td><td class="mono">'+one((h720.nodes||[]).filter(function(x){return x.agent_id===n.agent_id})[0]?.sla||0)+'%</td><td class="mono">'+(n.samples||0)+'</td></tr>';
+    }).join(''):'<tr><td colspan="5" class="empty">暂无采样数据（每分钟采样一次，运行一段时间后可见）</td></tr>';
+  }).catch(function(){});
+}
+
+/* ---------- 维护窗口 ---------- */
+function loadMaintenance(){
+  fetch('/api/settings/maintenance').then(function(r){return r.json()}).then(function(d){
+    var ws=d.items||[];
+    var badge=$('navMaintCount');if(badge){badge.style.display=d.active_count?'':'none';badge.textContent=d.active_count}
+    $('maintBody').innerHTML=ws.length?ws.map(function(w){
+      var scope=w.agent_id?(S.nodes[w.agent_id]?esc(S.nodes[w.agent_id].name):esc(w.agent_id)):'全部节点';
+      var period=w.kind==='once'?((w.start_at||'').replace('T',' ').slice(0,16)+' → '+(w.end_at||'').replace('T',' ').slice(0,16)):(w.kind==='daily'?'每天 '+w.time_start+'-'+w.time_end:'每周 ['+w.weekdays+'] '+w.time_start+'-'+w.time_end);
+      return '<tr><td class="name">'+esc(w.name)+'</td><td>'+scope+'</td><td><span class="badge neutral">'+({once:'一次性',daily:'每日',weekly:'每周'}[w.kind]||w.kind)+'</span></td><td class="mono">'+esc(period)+'</td><td>'+esc(w.reason||'—')+'</td><td>'+(w.active?'<span class="badge ok"><i></i>生效中</span>':w.enabled?'<span class="badge warn"><i></i>待生效</span>':'<span class="badge neutral">已停用</span>')+'</td>'+
+        '<td><div style="display:flex;gap:5px"><button class="btn btn-xs" onclick="toggleMaint('+w.id+','+(!w.enabled)+')">'+(w.enabled?'停用':'启用')+'</button><button class="btn btn-xs btn-danger" onclick="delMaint('+w.id+')">删除</button></div></td></tr>';
+    }).join(''):'<tr><td colspan="7" class="empty"><div class="ic">📅</div><div class="t">暂无维护窗口</div><div class="s">计划内维护前创建窗口，避免告警刷屏</div></td></tr>';
+  }).catch(function(){});
+}
+function toggleMaint(id,on){postJSON('/api/settings/maintenance/toggle',{id:id,enabled:on}).then(check).then(function(){toast('已'+(on?'启用':'停用'),'ok');loadMaintenance()}).catch(function(){})}
+function delMaint(id){askConfirm('删除维护窗口','删除后该窗口不再抑制告警。',function(){postJSON('/api/settings/maintenance/delete',{id:id}).then(check).then(function(){toast('已删除','ok');loadMaintenance()}).catch(function(){})})}
+function openMaintDialog(){
+  var opts='<option value="">全部节点</option>'+Object.keys(S.nodes).map(function(id){return '<option value="'+esc(id)+'">'+esc(S.nodes[id].name||id)+'</option>'}).join('');
+  var wd='';for(var i=0;i<7;i++){wd+='<label style="display:inline-flex;align-items:center;gap:4px;margin-right:9px;font-size:11.5px"><input type="checkbox" class="maint-wd" value="'+i+'" style="width:auto;height:auto">'+['日','一','二','三','四','五','六'][i]+'</label>'}
+  var body='<div class="field"><label>窗口名称</label><input class="input" id="mName" placeholder="例如 每周日凌晨维护"></div>'+
+    '<div class="field"><label>适用节点</label><select class="input" id="mAgent">'+opts+'</select></div>'+
+    '<div class="field"><label>类型</label><select class="input" id="mKind" onchange="maintKindChange()"><option value="weekly">每周</option><option value="daily">每日</option><option value="once">一次性</option></select></div>'+
+    '<div id="mOnce" style="display:none"><div class="field"><label>开始时间</label><input class="input" type="datetime-local" id="mStart"></div><div class="field"><label>结束时间</label><input class="input" type="datetime-local" id="mEnd"></div></div>'+
+    '<div id="mWeekly"><div class="field"><label>选择星期</label><div>'+wd+'</div></div><div class="toolbar" style="margin:0"><input class="input" id="mTimeStart" value="02:00" placeholder="开始 HH:MM"><input class="input" id="mTimeEnd" value="04:00" placeholder="结束 HH:MM"></div></div>'+
+    '<div class="field" style="margin-top:14px"><label>原因（可选）</label><input class="input" id="mReason" placeholder="例如 系统升级"></div>';
+  askConfirm('新建维护窗口',body,function(){
+    var kind=$('mKind').value,days=$$('.maint-wd').filter(function(c){return c.checked}).map(function(c){return c.value}).join(',');
+    var req={name:$('mName').value.trim(),agent_id:$('mAgent').value,kind:kind,reason:$('mReason').value.trim(),enabled:true,
+      weekdays:days,time_start:$('mTimeStart').value,time_end:$('mTimeEnd').value};
+    if(kind==='once'){if(!$('mStart').value||!$('mEnd').value){toast('请填写起止时间','warn');return false}req.start_at=new Date($('mStart').value).toISOString();req.end_at=new Date($('mEnd').value).toISOString()}
+    else if(kind==='weekly'&&!days){toast('请至少选择一天','warn');return false}
+    postJSON('/api/settings/maintenance',req).then(check).then(function(){toast('窗口已创建','ok');loadMaintenance()}).catch(function(e){toast(e.message,'err')});
+  },true,'创建');
+}
+function maintKindChange(){var k=$('mKind').value;$('mOnce').style.display=k==='once'?'':'none';$('mWeekly').style.display=k==='once'?'none':''}
 
 /* ---------- 命令面板 ---------- */
 function openCmd(){
@@ -1122,8 +1210,17 @@ function cmdMove(d){if(!S.cmdItems.length)return;S.cmdIndex=(S.cmdIndex+d+S.cmdI
 
 /* ---------- 确认框 ---------- */
 var confirmCb=null;
-function askConfirm(title,text,cb){$('confirmTitle').textContent=title;$('confirmText').textContent=text;confirmCb=cb;$('confirmOverlay').classList.add('open')}
-function closeConfirm(){$('confirmOverlay').classList.remove('open');confirmCb=null}
+function askConfirm(title,text,cb,html,okText){
+  $('confirmTitle').textContent=title;
+  if(html)$('confirmText').innerHTML=text;else $('confirmText').textContent=text;
+  confirmCb=cb;
+  $('confirmOk').textContent=okText||'确定';
+  $('confirmOverlay').classList.add('open');
+}
+function closeConfirm(){
+  $('confirmOverlay').classList.remove('open');confirmCb=null;
+  $('confirmOk').textContent='确定';
+}
 
 
 /* ============================================================
@@ -1549,6 +1646,8 @@ function runBulk(){
   // 事件 / 诊断
   $('eventsRefresh').onclick=function(){loadEvents(true);toast('已刷新','ok')};
   $('diagRefresh').onclick=function(){loadDiag(true)};
+  $('slaRefresh').onclick=function(){loadSLA()};
+  $('rangeSelect').addEventListener('change',function(){if(S.view==='dashboard')renderCharts();if(S.view==='analytics')loadOverviewHistory()});
   // 分析
   $('analyticsNode').addEventListener('change',renderAnalytics);
   // 命令面板
@@ -1560,7 +1659,7 @@ function runBulk(){
   $('cmdOverlay').addEventListener('click',function(e){if(e.target===this)closeCmd()});
   $('cmdResults').addEventListener('click',function(e){var it=e.target.closest('.cmd-item');if(it)runCmd(+it.getAttribute('data-i'))});
   // 确认框按钮
-  $('confirmOk').onclick=function(){var cb=confirmCb;closeConfirm();if(cb)cb()};
+  $('confirmOk').onclick=function(){var cb=confirmCb;if(cb&&cb()===false)return;closeConfirm()};
   // 全局键盘
   document.addEventListener('keydown',function(e){
     if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openCmd();return}

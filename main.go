@@ -304,7 +304,7 @@ func runServer(port string) {
 		panic(err)
 	}
 
-	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{})
+	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{}, &NodeStatusSample{}, &MaintenanceWindow{})
 	loadGlobalConfig()
 	go monitorAlerts()
 	go cleanupMaintenance()
@@ -557,6 +557,7 @@ func runServer(port string) {
 	{
 		// 首页聚合数据：在线率 / 资源水位 / 告警态势（详见 api_extra.go）
 		registerOverviewRoutes(api)
+		registerAnalyticsRoutes(api)
 
 		api.POST("/report", func(c *gin.Context) {
 			globalConfig.RLock()
@@ -638,9 +639,15 @@ func runServer(port string) {
 				// 旧实现判断「挂钟秒数 < 5」，同一分钟可能采两次、也可能一次不采，
 				// 采到的时间点会规律性地偏斜，前端曲线因此失真。
 				if shouldSampleResources(s.AgentID) {
-					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "cpu", Value: s.CPUUsage, CreatedAt: time.Now()})
-					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "mem", Value: s.MemUsedPercent, CreatedAt: time.Now()})
-					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "disk", Value: s.DiskUsedPercent, CreatedAt: time.Now()})
+					now := time.Now()
+					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "cpu", Value: s.CPUUsage, CreatedAt: now})
+					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "mem", Value: s.MemUsedPercent, CreatedAt: now})
+					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "disk", Value: s.DiskUsedPercent, CreatedAt: now})
+					// 网络速率历史：趋势图需要，早期只存了瞬时值
+					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "net_in", Value: float64(s.NetInSpeed), CreatedAt: now})
+					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "net_out", Value: float64(s.NetOutSpeed), CreatedAt: now})
+					// 心跳到达即在线；离线状态由后台任务补记
+					db.Create(&NodeStatusSample{AgentID: s.AgentID, Online: true, CreatedAt: now})
 				}
 
 				s.Name = node.Name
@@ -827,6 +834,7 @@ func runServer(port string) {
 			registerDiagnosticRoutes(auth)
 			// 事件流与告警批量操作（详见 events.go）
 			registerEventRoutes(auth)
+			registerMaintenanceRoutes(auth)
 
 			auth.POST("/settings/create_node", func(c *gin.Context) {
 				name := c.PostForm("name")
@@ -1179,6 +1187,11 @@ func randomEpoch() string {
 // Token 是 Agent 身份的唯一凭据，!= 会在首个不匹配字节短路，
 // 理论上留下计时侧信道；正确写法的成本为零，就没理由不用它。
 func tokenEqual(a, b string) bool {
+	// subtle.ConstantTimeCompare 对两个空切片返回 1 —— 若 Token 因异常为空，
+	// 空凭据就会通过鉴权。必须先显式拒绝空值。
+	if a == "" || b == "" {
+		return false
+	}
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 

@@ -18,6 +18,29 @@ Hub Monitor 是一款基于 Go + Gin + GORM 开发的轻量级、高性能服务
 - **零依赖**:默认使用 SQLite 数据库,无需安装 MySQL 或 Redis,开箱即用。
 - **在线更新**:面板自更新与客户端批量更新下发,下载全程 SHA256 校验 + ELF 架构体检。
 - **个性化**:支持自定义背景图片、Bing 每日壁纸、卡片透明度及模糊度调节。
+- **专业控制台**:侧边导航 + 7 个工作区（概览 / 节点 / 分析 / 告警 / 事件 / SLA / 维护窗口），支持 ⌘K 命令面板、节点详情抽屉、卡片/表格/紧凑三视图。
+- **可用性 SLA**:逐分钟在线状态采样，统计 24h / 7d / 30d 可用率。
+- **维护窗口**:一次性 / 每日 / 每周三种周期（支持跨午夜），计划内维护自动抑制告警并在结束后恢复。
+- **统一事件流**:告警、关键操作、节点状态合并成一条时间线，排查无需来回切页。
+
+## 🏗️ 代码结构
+
+| 文件 | 职责 |
+| --- | --- |
+| `main.go` | 主程序、路由、鉴权、密码学、Agent 上报循环 |
+| `alert.go` | 告警规则引擎、状态机、通知通道 |
+| `admin.go` | 审计、登录限流、账号安全、系统信息、数据管理、后台维护 |
+| `update.go` | 版本检查、面板自更新、客户端批量更新 |
+| `api_extra.go` | 首页聚合指标 |
+| `analytics.go` | 历史聚合、SLA 统计、在线状态采样 |
+| `maintenance.go` | 维护窗口判定与管理 |
+| `events.go` | 统一事件流、告警批量确认 |
+| `diagnostics.go` | 系统健康自检 |
+| `pwa.go` | PWA manifest / Service Worker / 运行时图标 |
+| `ui.go` | `go:embed` 加载 `assets/` 下的模板 |
+| `assets/` | dashboard.html / login.html（独立可编辑的 HTML/CSS/JS） |
+
+> UI 资源已拆分为独立文件，但通过 `go:embed` 在编译期嵌入二进制 —— **部署方式完全不变**，仍是单文件。
 
 ## 🚀 快速部署
 
@@ -88,6 +111,10 @@ docker run -d --name monitor \
 ## 🛠️ 开发构建
 
 ```bash
+# 运行单元测试（覆盖版本比较、维护窗口判定、健康评分、输入清洗、token 比较等）
+go test ./...
+
+# 构建
 go build -trimpath \
   -ldflags "-s -w -X main.BuildVersion=v1.x.x -X main.BuildCommit=$(git rev-parse --short HEAD) -X main.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   -o monitor .

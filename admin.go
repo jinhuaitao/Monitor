@@ -1230,8 +1230,10 @@ func cleanupExpiredAudit() int64 {
 func cleanupMaintenance() {
 	pruneTicker := time.NewTicker(5 * time.Minute)
 	hourTicker := time.NewTicker(time.Hour)
+	minuteTicker := time.NewTicker(time.Minute)
 	defer pruneTicker.Stop()
 	defer hourTicker.Stop()
+	defer minuteTicker.Stop()
 
 	// 启动后先等一会儿再跑首轮，避开 AutoMigrate 与首次配置加载
 	go func() {
@@ -1245,10 +1247,25 @@ func cleanupMaintenance() {
 		select {
 		case <-pruneTicker.C:
 			pruneLoginGuard()
+		case <-minuteTicker.C:
+			sampleOnlineStatus()
 		case <-hourTicker.C:
 			cleanupExpiredHistory()
 			cleanupExpiredAlerts()
 			cleanupExpiredAudit()
+			cleanupExpiredStatusSamples()
 		}
 	}
+}
+
+// cleanupExpiredStatusSamples 在线状态采样保留 90 天（比监控历史长，用于 SLA 统计）
+func cleanupExpiredStatusSamples() int64 {
+	globalConfig.RLock()
+	days := globalConfig.AuditKeepDays
+	globalConfig.RUnlock()
+	if days < 30 {
+		days = 90
+	}
+	res := db.Where("created_at < ?", time.Now().AddDate(0, 0, -days)).Delete(&NodeStatusSample{})
+	return res.RowsAffected
 }
