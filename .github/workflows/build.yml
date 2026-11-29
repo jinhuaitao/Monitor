@@ -5,10 +5,18 @@ on:
     branches: [ main, master ]
     paths:
       - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'assets/**'                     # 前端经 go:embed 编译期嵌入，改资源也必须重新编译
+      - '.github/workflows/build.yml'   # 工作流自身变更时验证构建仍然可用
   pull_request:
     branches: [ main, master ]
     paths:
       - '**/*.go'
+      - 'go.mod'
+      - 'go.sum'
+      - 'assets/**'
+      - '.github/workflows/build.yml'
   workflow_dispatch:
 
 permissions:
@@ -168,6 +176,8 @@ jobs:
           prerelease: false
           files: |
             dist-all/monitor-linux-amd64/monitor-linux-amd64
+            dist-all/monitor-linux-amd64/monitor-linux-amd64.sha256
             dist-all/monitor-linux-arm64/monitor-linux-arm64
+            dist-all/monitor-linux-arm64/monitor-linux-arm64.sha256
             dist-all/VERSION
             dist-all/build-info.txt
