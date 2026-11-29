@@ -517,13 +517,8 @@ func sendAlert(msg string) int {
 		}(wh, whFormat, msg)
 	}
 
-	// 邮件通道：启用且配置完整时投递（详见 notify.go）
-	if mailChannelReady() {
-		if _, _, _, _, _, to, _ := smtpConfig(); to != "" {
-			sent++
-			sendMailAsync(to, "Hub Monitor 告警", msg)
-		}
-	}
+	// 邮件通道已按需求移除；Telegram / Webhook 为仅有的两个通知通道
+	//（投递结果见 notify.go 的 NotificationLog）
 
 	return sent
 }

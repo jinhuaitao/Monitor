@@ -429,7 +429,7 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
         <span class="side-badge" id="navTargetCount" style="display:none" title="监控目标数（下发给 Agent 的探测目标）">0</span>
       </button>
 
-      <div class="side-group-title">运维</div>
+      <div class="side-group-title" id="opsTitle">运维</div>
       <button class="side-link" data-view="alerts">
         <span class="side-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg></span>
         <span class="side-label">告警中心</span>
@@ -456,7 +456,7 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
       <div class="side-group-title" id="groupsTitle">分组</div>
       <div class="side-tree" id="sidebarGroups"><div class="side-tree-item" data-group="">全部节点<span class="side-tree-count" id="treeAllCount">0</span></div></div>
 
-      <div class="side-group-title">系统</div>
+      <div class="side-group-title" id="sysTitle">系统</div>
       <button class="side-link" data-view="settings">
         <span class="side-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.04 1.56V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.64 15a1.7 1.7 0 0 0-1.56-1.04H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.64a1.7 1.7 0 0 0 1.04-1.56V3a2 2 0 1 1 4 0v.1A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.36 9v0A1.7 1.7 0 0 0 20.92 10H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span>
         <span class="side-label">系统设置</span>
@@ -804,8 +804,11 @@ function applyBackground(){var l=$('bg-layer');if(!l)return;l.className='';l.sty
 var VIEW_NAMES={dashboard:'概览',nodes:'节点',analytics:'分析',alerts:'告警中心',events:'事件流',targets:'监控目标',sla:'可用性 SLA',maintenance:'维护窗口',diagnostics:'健康诊断',settings:'系统设置'};
 function navigate(view,panel){
   if(!VIEW_NAMES[view])view='dashboard';
-  // 访客可见性开关：管理员关闭后，未登录用户访问节点页一律回落到概览
-  if(view==='nodes'&&!CFG.isAdmin&&!CFG.guestNodes)view='dashboard';
+  // 访客白名单：未登录只可进入 概览/分析，节点页另受"游客可见节点页"开关控制
+  if(!CFG.isAdmin){
+    var guestOk=(view==='dashboard'||view==='analytics'||(view==='nodes'&&CFG.guestNodes));
+    if(!guestOk)view='dashboard';
+  }
   S.view=view;if(panel)S.panel=panel;
   $$('.view').forEach(function(v){v.classList.toggle('active',v.id==='view-'+view)});
   $$('.side-link[data-view]').forEach(function(b){b.classList.toggle('active',b.getAttribute('data-view')===view)});
@@ -1559,16 +1562,16 @@ function renderCmd(q){
   q=q.toLowerCase().trim();var items=[];
   var cmds=[
     {g:'导航',ic:'📊',t:'前往概览',act:function(){navigate('dashboard')}},
-    // 访客被禁止看节点页时，命令面板同步隐藏该入口（navigate 也会兜底拦截）
+    // 访客只保留白名单入口；管理员可看全部导航
     (CFG.isAdmin||CFG.guestNodes)?{g:'导航',ic:'🖥️',t:'前往节点管理',act:function(){navigate('nodes')}}:null,
     {g:'导航',ic:'📈',t:'前往性能分析',act:function(){navigate('analytics')}},
-    {g:'导航',ic:'🚨',t:'前往告警中心',act:function(){navigate('alerts')}},
-    {g:'导航',ic:'🕘',t:'前往事件流',act:function(){navigate('events')}},
-    {g:'导航',ic:'🩺',t:'前往健康诊断',act:function(){navigate('diagnostics')}},
-    {g:'导航',ic:'⚙️',t:'前往系统设置',act:function(){navigate('settings')}},
+    CFG.isAdmin?{g:'导航',ic:'🚨',t:'前往告警中心',act:function(){navigate('alerts')}}:null,
+    CFG.isAdmin?{g:'导航',ic:'🕘',t:'前往事件流',act:function(){navigate('events')}}:null,
+    CFG.isAdmin?{g:'导航',ic:'🩺',t:'前往健康诊断',act:function(){navigate('diagnostics')}}:null,
+    CFG.isAdmin?{g:'导航',ic:'⚙️',t:'前往系统设置',act:function(){navigate('settings')}}:null,
     {g:'操作',ic:'🔄',t:'立即刷新数据',act:function(){loadStats();loadOverview()}},
     {g:'操作',ic:'🌓',t:'切换明暗主题',act:toggleTheme},
-    {g:'操作',ic:'🩺',t:'运行健康诊断',act:function(){navigate('diagnostics');loadDiag(true)}}
+    CFG.isAdmin?{g:'操作',ic:'🩺',t:'运行健康诊断',act:function(){navigate('diagnostics');loadDiag(true)}}:null
   ];
   cmds.forEach(function(c){if(!c)return;if(!q||c.t.toLowerCase().indexOf(q)>=0)items.push(c)});
   if(CFG.isAdmin||CFG.guestNodes)Object.keys(S.nodes).forEach(function(id){
@@ -1639,7 +1642,7 @@ function loadPanel(p,force){
   panelLoaded[p]=1;
   if(p==='overview')loadSystemInfo();
   if(p==='nodes')renderSettingsNodes();
-  if(p==='alert'){loadAlertRules();loadAlertHistory();loadNotifyConfig();loadNotifyHistory()}
+  if(p==='alert'){loadAlertRules();loadAlertHistory();loadNotifyHistory()}
   if(p==='update'){checkUpdate(true);loadUpdateInfo()}
   if(p==='install')refreshInstallInfo();
   if(p==='data')loadDataStats();
@@ -1737,17 +1740,9 @@ function alertPanelHTML(){return ''+
 '<div class="field"><label class="field-label">Webhook 地址</label><input class="input" id="chWhUrl" placeholder="https://oapi.dingtalk.com/robot/send?…"></div>'+
 '<div class="field"><label class="field-label">Webhook 格式</label><select class="input" id="chWhFmt"><option value="generic">通用</option><option value="dingtalk">钉钉</option><option value="feishu">飞书</option><option value="discord">Discord</option><option value="slack">Slack</option></select><div class="field-hint">各平台 JSON 结构不同：钉钉要 text.content，飞书要 content.text，Slack 只认 text。</div></div>'+
 '</div></div>'+
-'<div class="section-title" style="margin-top:16px">邮件通知（SMTP） <button class="btn btn-xs" onclick="saveMail()">保存邮件配置</button> <button class="btn btn-xs btn-success" onclick="testMail()">发送测试邮件</button></div>'+
-'<div class="card"><div class="card-body">'+
-'<div class="field-row"><div class="field-row-main">启用邮件通知<small>告警同时通过 SMTP 邮件投递（需先保存下方配置）</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="chMailOn"><span class="track"></span></label></div></div>'+
-'<div class="field-row"><div class="field-row-main">SMTP 服务器</div><div class="field-row-ctl"><input class="input" id="chMailHost" placeholder="smtp.qq.com" style="max-width:180px"><input class="input" id="chMailPort" type="number" placeholder="465" style="max-width:80px"><span class="field-unit">端口</span></div></div>'+
-'<div class="field-row"><div class="field-row-main">认证信息<small>465 端口走 SSL 直连，587 走 STARTTLS</small></div><div class="field-row-ctl"><input class="input" id="chMailUser" placeholder="用户名" style="max-width:140px"><input class="input" id="chMailPass" type="password" placeholder="授权码" autocomplete="new-password" style="max-width:140px"></div></div>'+
-'<div class="field-row"><div class="field-row-main">发件 / 收件人</div><div class="field-row-ctl"><input class="input" id="chMailFrom" placeholder="发件人邮箱" style="max-width:170px"><input class="input" id="chMailTo" placeholder="收件人邮箱" style="max-width:170px"></div></div>'+
-'<div class="field-hint" style="margin-top:8px">授权码留空表示保持不变。发送失败会自动重试 2 次（退避 2s/4s），结果记录在下方投递日志。</div>'+
-'</div></div>'+
 '<div class="section-title" style="margin-top:16px">告警历史 <button class="btn btn-xs" onclick="clearAlertHistory()">清理 30 天前</button></div>'+
 '<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>节点</th><th>类型</th><th>级别</th><th>内容</th></tr></thead><tbody id="settingsAlertBody"></tbody></table></div>'+
-'<div class="section-title" style="margin-top:16px">通知投递日志 <span class="card-sub">所有通道（Telegram / Webhook / 邮件）的发送结果</span> <button class="btn btn-xs" onclick="loadNotifyHistory()">刷新</button> <button class="btn btn-xs" onclick="clearNotifyHistory()">清空</button></div>'+
+'<div class="section-title" style="margin-top:16px">通知投递日志 <span class="card-sub">Telegram / Webhook 的每次发送结果</span> <button class="btn btn-xs" onclick="loadNotifyHistory()">刷新</button> <button class="btn btn-xs" onclick="clearNotifyHistory()">清空</button></div>'+
 '<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>通道</th><th>目标</th><th>状态</th><th>详情 / 内容</th></tr></thead><tbody id="notifyLogBody"><tr><td colspan="5" style="color:var(--muted)">加载中…</td></tr></tbody></table></div>';
 }
 function loadAlertRules(){
@@ -1776,31 +1771,11 @@ function loadAlertHistory(){
 }
 function clearAlertHistory(){askConfirm('清理告警历史','删除 30 天前的告警记录？此操作不可撤销。',function(){post('/api/settings/alert/history/clear',{days:30}).then(check).then(function(r){toast('已清理 '+r.deleted+' 条','ok');loadAlertHistory();loadAlerts(true)}).catch(function(){})})}
 
-/* ---------- 邮件通知（SMTP）与投递日志 ---------- */
-function loadNotifyConfig(){
-  fetch('/api/settings/notify/config').then(function(r){return r.json()}).then(function(d){
-    if($('chMailHost')){$('chMailHost').value=d.host||'';$('chMailPort').value=d.port||465;$('chMailUser').value=d.user||'';
-      $('chMailPass').placeholder=d.has_pass?'已设置（留空不变）':'授权码';
-      $('chMailFrom').value=d.from||'';$('chMailTo').value=d.to||'';
-      $('chMailOn').checked=!!d.enabled}
-  }).catch(function(){})
-}
-function saveMail(){
-  post('/api/settings/notify/config',{host:$('chMailHost').value.trim(),port:$('chMailPort').value||465,
-    user:$('chMailUser').value.trim(),pass:$('chMailPass').value,from:$('chMailFrom').value.trim(),
-    to:$('chMailTo').value.trim(),enabled:$('chMailOn').checked?'1':'0'})
-    .then(check).then(function(){toast('邮件通知配置已保存','ok');loadNotifyConfig()}).catch(function(e){toast(e.message||'保存失败','err')})
-}
-function testMail(){
-  var to=$('chMailTo').value.trim();
-  toast('正在发送测试邮件…','');
-  post('/api/settings/notify/test',{to:to}).then(check).then(function(){toast('测试邮件已发送，请查收','ok');setTimeout(loadNotifyHistory,800)})
-    .catch(function(e){toast(e.message||'发送失败','err');loadNotifyHistory()})
-}
+/* ---------- 通知投递日志 ---------- */
 function loadNotifyHistory(){
   fetch('/api/settings/notify/history').then(function(r){return r.json()}).then(function(list){
     var b=$('notifyLogBody');if(!b)return;
-    var chName={telegram:'Telegram',webhook:'Webhook',mail:'邮件'};
+    var chName={telegram:'Telegram',webhook:'Webhook'};
     b.innerHTML=(list||[]).length?list.map(function(x){
       var ok=x.status==='success';
       var detail=ok?(x.message||'').replace(/\n/g,' · '):(x.detail||'')+(x.message?' · '+x.message.replace(/\n/g,' · '):'');
@@ -2108,12 +2083,20 @@ function runBulk(){
   });
   // history 路由
   window.addEventListener('popstate',function(){var v=(location.hash||'#/dashboard').replace('#/','');navigate(v)});
-  // 访客可见性：管理员关闭节点页后，未登录用户隐藏节点导航与分组树
-  //（数据层 IP/MAC 脱敏由后端 /api/stats 保证，与该开关独立）
-  if(!CFG.isAdmin&&!CFG.guestNodes){
-    var nb=document.querySelector('.side-link[data-view="nodes"]');if(nb)nb.style.display='none';
-    var gt=document.getElementById('groupsTitle');if(gt)gt.style.display='none';
-    var sg=$('sidebarGroups');if(sg)sg.style.display='none';
+  // 访客导航白名单：未登录用户只显示 概览 / 节点 / 分析。
+  // "节点"额外受设置里的"游客可见节点页"开关控制；数据层 IP/MAC 脱敏
+  // 由后端 /api/stats 保证，与这里的界面隐藏相互独立。
+  if(!CFG.isAdmin){
+    $$('.side-link[data-view]').forEach(function(b){
+      var v=b.getAttribute('data-view');
+      if(v!=='dashboard'&&v!=='analytics'&&(v!=='nodes'||!CFG.guestNodes))b.style.display='none';
+    });
+    var ot=document.getElementById('opsTitle');if(ot)ot.style.display='none';
+    var st=document.getElementById('sysTitle');if(st)st.style.display='none';
+    if(!CFG.guestNodes){
+      var gt=document.getElementById('groupsTitle');if(gt)gt.style.display='none';
+      var sg=$('sidebarGroups');if(sg)sg.style.display='none';
+    }
   }
   // 启动
   var initial=(location.hash||'#/dashboard').replace('#/','');navigate(initial);

@@ -148,14 +148,6 @@ var (
 		AgentBundleVersion string // 面板已缓存的客户端版本
 		HeartbeatSec       int    // Agent 心跳间隔（秒）
 		PingSec            int    // Agent 探测间隔（秒）
-		// === 邮件通知（详见 notify.go）===
-		SMTPHost    string // SMTP 服务器地址
-		SMTPPort    int    // 465 走隐式 TLS，其余走 STARTTLS
-		SMTPUser    string // 认证用户名
-		SMTPPass    string // 授权码（配置接口不回传）
-		SMTPFrom    string // 发件人（留空取 SMTPUser）
-		SMTPTo      string // 收件人
-		MailEnabled bool   // 邮件通知开关（与 host/to 一起决定通道是否生效）
 		// === 访客可见性 ===
 		GuestNodes bool // 游客（未登录）是否可见"节点"导航与列表；IP 始终脱敏
 		// === 告警规则（详见 alert.go）===
@@ -1023,7 +1015,7 @@ func runServer(port string) {
 			registerSilenceRoutes(auth)
 			registerTargetAuthRoutes(auth)
 			registerTargetProbeRoutes(auth)
-			// 通知子系统：SMTP 配置 / 测试邮件 / 投递日志（详见 notify.go）
+			// 通知投递日志（详见 notify.go）
 			registerNotifyRoutes(auth)
 
 			auth.POST("/settings/create_node", func(c *gin.Context) {
@@ -1119,7 +1111,11 @@ func runServer(port string) {
 			// IP 脱敏与该开关独立 —— 即使开着，游客也拿不到真实 IP。
 			auth.POST("/settings/guest_nodes", func(c *gin.Context) {
 				en := c.PostForm("enabled") == "1"
-				saveConfig("guest_nodes", boolStr(en))
+				gv := "0"
+				if en {
+					gv = "1"
+				}
+				saveConfig("guest_nodes", gv)
 				globalConfig.Lock()
 				globalConfig.GuestNodes = en
 				globalConfig.Unlock()
@@ -1597,21 +1593,6 @@ func loadGlobalConfig() {
 			globalConfig.HistoryKeepHours, _ = strconv.Atoi(c.Value)
 		case "audit_keep_days":
 			globalConfig.AuditKeepDays, _ = strconv.Atoi(c.Value)
-		// === 邮件通知（详见 notify.go）===
-		case "smtp_host":
-			globalConfig.SMTPHost = c.Value
-		case "smtp_port":
-			globalConfig.SMTPPort, _ = strconv.Atoi(c.Value)
-		case "smtp_user":
-			globalConfig.SMTPUser = c.Value
-		case "smtp_pass":
-			globalConfig.SMTPPass = c.Value
-		case "smtp_from":
-			globalConfig.SMTPFrom = c.Value
-		case "smtp_to":
-			globalConfig.SMTPTo = c.Value
-		case "mail_enabled":
-			globalConfig.MailEnabled = c.Value == "1"
 		// === 访客可见性 ===
 		case "guest_nodes":
 			globalConfig.GuestNodes = c.Value == "1"
