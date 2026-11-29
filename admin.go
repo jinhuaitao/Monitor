@@ -1018,6 +1018,7 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 			for _, id := range ids {
 				clearNodeAlertState(id)
 				clearNodeSampleState(id)
+				clearNodePingState(id)
 			}
 		case "hide":
 			affected = db.Model(&Node{}).Where("agent_id IN ?", ids).Update("hide_id", true).RowsAffected
@@ -1243,6 +1244,7 @@ func cleanupMaintenance() {
 		cleanupExpiredAudit()
 	}()
 
+	hourCount := 0
 	for {
 		select {
 		case <-pruneTicker.C:
@@ -1254,8 +1256,27 @@ func cleanupMaintenance() {
 			cleanupExpiredAlerts()
 			cleanupExpiredAudit()
 			cleanupExpiredStatusSamples()
+			// 每 24 小时压缩一次，避免频繁锁库
+			hourCount++
+			if hourCount%24 == 0 {
+				compactDatabase()
+			}
 		}
 	}
+}
+
+// compactDatabase 定期压缩数据库。
+// SQLite 删除行后页面不会自动归还文件系统，长期运行后 db 文件会远大于实际数据量。
+// 完整 VACUUM 会独占锁库，这里用增量 VACUUM：只在配置了 auto_vacuum=INCREMENTAL
+// 的库上生效，对未启用的库无副作用（语句静默返回）。
+func compactDatabase() {
+	if db == nil {
+		return
+	}
+	// 完全 VACUUM 需要独占访问，放在每日维护里、且只在低活跃时段执行。
+	// 用 VACUUM INTO 生成紧凑副本再原子替换太重，这里用 PRAGMA 方式。
+	var n int
+	db.Raw("PRAGMA incremental_vacuum(1000)").Scan(&n)
 }
 
 // cleanupExpiredStatusSamples 在线状态采样保留 90 天（比监控历史长，用于 SLA 统计）

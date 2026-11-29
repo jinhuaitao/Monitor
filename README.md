@@ -12,7 +12,7 @@ Hub Monitor 是一款基于 Go + Gin + GORM 开发的轻量级、高性能服务
   - 系统资源:CPU、内存、硬盘使用率
   - 网络流量:实时上传/下载速率、总流量统计
   - 连通性:支持自定义目标(ICMP Ping / TCP Ping)检测网络延迟
-- **一键接入**:服务端自动生成 Agent 安装命令,支持 Linux(Systemd)和 Alpine(OpenRC)一键安装/卸载。
+- **一键接入**:服务端自动生成 Agent 安装命令,支持 Linux(Systemd)和 Alpine(OpenRC)一键安装/卸载。Token 存放于 0600 凭据文件而非明文服务文件，Agent 支持 SIGTERM 优雅退出并上报最终心跳。
 - **灵活告警**:支持 Telegram Bot 与通用 Webhook(钉钉、飞书、Discord、Slack 等);覆盖节点离线/恢复与 CPU、内存、磁盘阈值,支持冷却窗口、维护模式与告警静音,全部告警落库可回溯。
 - **运维安全**:管理员操作审计日志、登录失败按来源 IP 限流、bcrypt 密码存储、会话版本控制。
 - **零依赖**:默认使用 SQLite 数据库,无需安装 MySQL 或 Redis,开箱即用。

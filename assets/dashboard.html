@@ -758,7 +758,11 @@ function fmtBytes(b){b=Number(b)||0;if(!b)return '0 B';var i=Math.min(4,Math.flo
 function fmtUptime(s){s=Number(s)||0;var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+'天'+h+'小时':h?h+'小时'+m+'分':m+'分'}
 function fmtDur(s){s=Number(s)||0;var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+' 天 '+h+' 小时':h?h+' 小时 '+m+' 分':m?m+' 分 '+Math.floor(s%60)+' 秒':s+' 秒'}
 function flag(cc){if(!cc||cc.length!==2)return '🏳️';return String.fromCodePoint.apply(null,cc.toUpperCase().split('').map(function(c){return 127397+c.charCodeAt()}))}
-function online(s){return (Date.now()-new Date(s.last_update).getTime())/1000<25}
+// 在线窗口与后端 onlineWindow 保持一致；后端会在系统信息里下发实际值，
+// 这里只是尚未取到时的保守默认值 —— 早期前后端分别写 25s/30s，
+// 同一个节点会出现「后端说在线、前端说离线」的诡异现象。
+var onlineWindowSec=30;
+function online(s){return (Date.now()-new Date(s.last_update).getTime())/1000<onlineWindowSec}
 function health(s){if(!online(s))return 0;var v=100,c=s.cpu_usage||0,m=s.mem_used_percent||0,d=s.disk_used_percent||0;if(c>70)v-=Math.min(30,c-70);if(m>80)v-=Math.min(25,(m-80)*1.25);if(d>85)v-=Math.min(15,d-85);return Math.max(0,Math.round(v))}
 function hcolor(v){return v>=80?'var(--success)':v>=60?'var(--warning)':'var(--danger)'}
 function one(v){return (Math.round((Number(v)||0)*10)/10).toFixed(1)}
@@ -1500,6 +1504,7 @@ function loadSystemInfo(){
       ['操作日志',(d.audit_rows||0).toLocaleString()+' 条（保留 '+(d.audit_keep_days||90)+'d）'],
       ['管理员账号',d.admin_count||0],['已删除节点',d.node_denied||0]];
     $('sysKv').innerHTML=kv.map(function(r){return '<div class="k">'+r[0]+'</div><div class="v">'+r[1]+'</div>'}).join('');
+    if(d.online_window>0){onlineWindowSec=d.online_window;if(S.view==='nodes')renderNodes()}
   }).catch(function(){});
 }
 

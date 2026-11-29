@@ -6,6 +6,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -292,5 +293,28 @@ func TestNormalizePingTargetTimeoutBounds(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("normalize timeout %d = %d, want %d", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestAgentEnvFilePermission(t *testing.T) {
+	p := "/tmp/hm-agent-env-test"
+	os.Remove(p)
+	defer os.Remove(p)
+	if err := writeAgentEnvTo(p, "tok'123 abc"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0600 {
+		t.Errorf("凭据文件权限应为 0600, got %v", st.Mode().Perm())
+	}
+	b, _ := os.ReadFile(p)
+	if !strings.Contains(string(b), "MONITOR_TOKEN=") {
+		t.Errorf("应包含环境变量定义, got %q", b)
+	}
+	if !strings.Contains(string(b), `tok'\''123`) {
+		t.Errorf("单引号应被转义, got %q", b)
 	}
 }

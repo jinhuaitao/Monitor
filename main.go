@@ -20,7 +20,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -252,8 +251,13 @@ func main() {
 	flag.Parse()
 
 	if *mode == "agent" {
+		// 优先用命令行参数；安装脚本改为通过 0600 凭据文件注入环境变量，
+		// 避免 Token 出现在 ps / systemd 服务文件里
+		if *tkn == "" {
+			*tkn = strings.TrimSpace(os.Getenv("MONITOR_TOKEN"))
+		}
 		if *tkn == "" || *aid == "" {
-			panic("Agent need -token and -id")
+			panic("Agent need -token and -id (or MONITOR_TOKEN)")
 		}
 		runAgent(*sAddr, *tkn, *aid)
 	} else if *mode == "install" {
@@ -270,11 +274,7 @@ func main() {
 
 func installAgent(server, token, id string) {
 	fmt.Println(">> 正在安装监控 Agent...")
-	binPath, err := filepath.Abs(os.Args[0])
-	if err != nil {
-		fmt.Println("错误: 无法获取文件路径")
-		return
-	}
+	binPath := selfPath()
 	if _, err := os.Stat("/etc/alpine-release"); err == nil {
 		installOpenRC(binPath, server, token, id)
 	} else {
@@ -282,19 +282,48 @@ func installAgent(server, token, id string) {
 	}
 }
 
+// agentEnvPath Agent 凭据文件：只放 Token，权限 0600。
+// 早期版本把 Token 明文写进 /etc/systemd/system/monitor.service（0644，
+// 任何本地用户都能读到），等于把节点身份凭据公开。现在服务文件只引用它。
+const agentEnvPath = "/etc/monitor-agent.env"
+
+func writeAgentEnvTo(path, token string) error {
+	// 引号包裹并对单引号做 shell 转义，避免 token 中的特殊字符破坏解析
+	escaped := strings.ReplaceAll(token, "'", `'\''`)
+	content := "MONITOR_TOKEN='" + escaped + "'\n"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0600)
+}
+
+func writeAgentEnv(token string) error { return writeAgentEnvTo(agentEnvPath, token) }
+
+func removeAgentEnv() {
+	if err := os.Remove(agentEnvPath); err == nil {
+		fmt.Println("✅ Agent 凭据文件已删除")
+	}
+}
+
 func installSystemd(binPath, server, token, id string) {
 	fmt.Println("-> 检测到 Systemd 系统")
+	if err := writeAgentEnv(token); err != nil {
+		fmt.Println("❌ 写入凭据文件失败（需要 root 权限）:", err)
+		return
+	}
+	// 服务文件本身保持 0644（systemd 要求可读），但不再包含任何凭据
 	serviceContent := fmt.Sprintf(`[Unit]
 Description=VPS Monitor Agent
 After=network.target
 [Service]
 Type=simple
-ExecStart=%s -mode agent -server %s -token %s -id %s
+EnvironmentFile=-%s
+ExecStart=%s -mode agent -server %s -id %s
 Restart=always
 RestartSec=5
 [Install]
 WantedBy=multi-user.target
-`, binPath, server, token, id)
+`, agentEnvPath, binPath, server, id)
 	if err := os.WriteFile("/etc/systemd/system/monitor.service", []byte(serviceContent), 0644); err != nil {
 		fmt.Println("❌ 写入服务文件失败（需要 root 权限）:", err)
 		return
@@ -307,13 +336,22 @@ WantedBy=multi-user.target
 
 func installOpenRC(binPath, server, token, id string) {
 	fmt.Println("-> 检测到 Alpine (OpenRC) 系统")
+	if err := writeAgentEnv(token); err != nil {
+		fmt.Println("❌ 写入凭据文件失败（需要 root 权限）:", err)
+		return
+	}
 	scriptContent := fmt.Sprintf(`#!/sbin/openrc-run
 name="monitor"
 command="%s"
-command_args="-mode agent -server %s -token %s -id %s"
+command_args="-mode agent -server %s -id %s"
 command_background=true
 pidfile="/run/monitor.pid"
-`, binPath, server, token, id)
+
+start_pre() {
+    [ -f %s ] && . %s
+    export MONITOR_TOKEN
+}
+`, binPath, server, id, agentEnvPath, agentEnvPath)
 	if err := os.WriteFile("/etc/init.d/monitor", []byte(scriptContent), 0755); err != nil {
 		fmt.Println("❌ 写入服务脚本失败（需要 root 权限）:", err)
 		return
@@ -1042,7 +1080,6 @@ func runServer(port string) {
 				clearNodeAlertState(id)
 				clearNodeSampleState(id)
 				clearNodePingState(id)
-				clearNodePingState(id)
 				audit(c, "node_delete", id, "删除节点："+n.Name, true)
 				c.Status(200)
 			})
@@ -1638,6 +1675,26 @@ func clearNodeSampleState(agentID string) {
 
 func runAgent(server, token, id string) {
 	fmt.Printf("Agent -> %s (ID:%s)\n", server, id)
+	// systemd / Docker stop 发 SIGTERM。早期 Agent 直接被杀，
+	// 面板要等到离线判定超时才知道节点没了。这里捕获信号，
+	// 立即上报一次最后一次心跳，让面板秒级感知。
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(stop)
+	go func() {
+		<-stop
+		fmt.Println(">> 收到退出信号，正在上报最终心跳…")
+		// 用短超时避免退出被慢网络拖住
+		c := &http.Client{Timeout: 2 * time.Second}
+		body, _ := json.Marshal(SystemStatus{AgentID: id, OS: "shutting-down", LastUpdate: time.Now()})
+		req, _ := http.NewRequest("POST", strings.TrimRight(server, "/")+"/api/report", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", token)
+		if resp, err := c.Do(req); err == nil {
+			resp.Body.Close()
+		}
+		os.Exit(0)
+	}()
 	url := fmt.Sprintf("%s/api/report", server) // 移除 URL 参数
 	client := &http.Client{Timeout: 5 * time.Second}
 
@@ -1818,14 +1875,15 @@ func runAgent(server, token, id string) {
 func uninstallAgent() {
 	fmt.Println(">> 收到卸载指令，开始执行自我销毁...")
 
-	// 1. 获取当前二进制文件的绝对路径
-	binPath, err := filepath.Abs(os.Args[0])
-	if err != nil {
-		fmt.Println("错误: 无法获取文件路径，将尝试使用默认路径")
-		binPath = "./monitor"
-	}
+	// 1. 获取二进制真实路径。os.Args[0] 在 systemd 下可能是相对路径或软链接，
+	// selfPath() 统一解析为绝对路径并跟随软链接
+	binPath := selfPath()
+	fmt.Println("-> 二进制路径:", binPath)
 
 	// 2. 根据系统类型清理服务配置
+	// 凭据文件与安装方式无关，统一删除
+	removeAgentEnv()
+
 	if _, err := os.Stat("/etc/alpine-release"); err == nil {
 		// ================= Alpine (OpenRC) 逻辑 =================
 		fmt.Println("-> 检测到 Alpine 系统，正在清理 OpenRC 服务...")
