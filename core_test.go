@@ -49,13 +49,13 @@ func TestParseHHMM(t *testing.T) {
 func TestInDailyRange(t *testing.T) {
 	mk := func(h, m int) time.Time { return time.Date(2026, 1, 1, h, m, 0, 0, time.UTC) }
 	cases := []struct {
-		now          time.Time
-		start, end   string
-		want         bool
+		now        time.Time
+		start, end string
+		want       bool
 	}{
 		{mk(3, 0), "02:00", "04:00", true},
 		{mk(1, 0), "02:00", "04:00", false},
-		{mk(4, 0), "02:00", "04:00", false}, // 结束时刻不含
+		{mk(4, 0), "02:00", "04:00", false},  // 结束时刻不含
 		{mk(23, 30), "23:00", "02:00", true}, // 跨午夜前半段
 		{mk(1, 30), "23:00", "02:00", true},  // 跨午夜后半段
 		{mk(12, 0), "23:00", "02:00", false},
@@ -431,12 +431,18 @@ func TestMachineInfoBackwardCompat(t *testing.T) {
 
 func TestLoadRatioLogic(t *testing.T) {
 	// 4 核机器 load1=8 → 每核 2.0；1 核机器 load1=2 → 每核 2.0，应等价
-	cases := []struct{ load1 float64; cores int; want float64 }{
+	cases := []struct {
+		load1 float64
+		cores int
+		want  float64
+	}{
 		{8, 4, 2}, {2, 1, 2}, {1.5, 0, 1.5}, // cores<=0 退化为 1
 	}
 	for _, c := range cases {
 		n := c.cores
-		if n <= 0 { n = 1 }
+		if n <= 0 {
+			n = 1
+		}
 		got := round1(c.load1 / float64(n))
 		if got != c.want {
 			t.Errorf("load1=%v cores=%d ratio=%v want %v", c.load1, c.cores, got, c.want)

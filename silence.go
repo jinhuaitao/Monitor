@@ -133,7 +133,9 @@ func registerSilenceRoutes(auth *gin.RouterGroup) {
 	})
 
 	auth.POST("/settings/silences/delete", func(c *gin.Context) {
-		var req struct{ ID uint `json:"id"` }
+		var req struct {
+			ID uint `json:"id"`
+		}
 		if err := c.ShouldBindJSON(&req); err != nil || req.ID == 0 {
 			c.JSON(400, gin.H{"error": "参数不正确"})
 			return

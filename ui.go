@@ -1,17 +1,27 @@
 package main
 
-// ================= 页面模板 =================
+// ================= 页面模板与静态资源 =================
 //
-// 模板与样式、脚本已拆分为独立资源文件，通过 go:embed 在编译期嵌入二进制：
-//   - 源码侧：HTML / CSS / JS 各自独立，编辑器可直接语法高亮与格式化
-//   - 部署侧：仍是「单文件二进制」，Dockerfile / install.sh 无需任何改动
+// 前端已按职责拆分为独立资源文件，通过 go:embed 在编译期嵌入二进制：
+//   - index.html：页面结构 + Go 模板变量 + CFG 配置注入
+//   - app.css / app.js：样式与逻辑（编辑器可直接语法高亮与格式化）
+//   - login.html：登录页（体量小，保持单文件内联）
 //
-// 变量名 htmlDashboard / htmlLogin 保持不变，main.go 的渲染逻辑零改动。
+// 部署侧仍是「单文件二进制」，Dockerfile / install.sh 无需任何改动。
+// 变量名 htmlDashboard / htmlLogin 保持不变，渲染逻辑零改动。
 
-import _ "embed"
+import (
+	_ "embed"
+)
 
-//go:embed assets/dashboard.html
+//go:embed assets/web/index.html
 var htmlDashboard string
 
-//go:embed assets/login.html
+//go:embed assets/web/login.html
 var htmlLogin string
+
+//go:embed assets/web/app.js
+var appJS []byte
+
+//go:embed assets/web/app.css
+var appCSS []byte

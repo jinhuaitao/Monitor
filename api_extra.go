@@ -82,20 +82,20 @@ func registerOverviewRoutes(api *gin.RouterGroup) {
 		}
 
 		c.JSON(200, gin.H{
-			"total":     total,
-			"online":    online,
-			"offline":   offline,
-			"pending":   pending,
-			"online_pct": pct(online, total),
-			"avg_cpu":   round1(avgCPU),
-			"avg_mem":   round1(avgMem),
-			"avg_disk":  round1(avgDisk),
-			"net_in":    inSpeed,
-			"net_out":   outSpeed,
-			"health":    avgHealth,
+			"total":        total,
+			"online":       online,
+			"offline":      offline,
+			"pending":      pending,
+			"online_pct":   pct(online, total),
+			"avg_cpu":      round1(avgCPU),
+			"avg_mem":      round1(avgMem),
+			"avg_disk":     round1(avgDisk),
+			"net_in":       inSpeed,
+			"net_out":      outSpeed,
+			"health":       avgHealth,
 			"alerts_24h":   alert24h,
 			"critical_24h": critical24h,
-			"server_time": now.Unix(),
+			"server_time":  now.Unix(),
 		})
 	})
 }

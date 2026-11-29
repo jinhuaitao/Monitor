@@ -60,8 +60,8 @@ func probeHTTP(rawURL string, timeout time.Duration, expect int, insecure bool) 
 		url = "http://" + url
 	}
 	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}).DialContext,
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout: timeout,
 		DisableKeepAlives:   true,
 	}

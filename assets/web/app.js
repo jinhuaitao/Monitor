@@ -1,0 +1,1365 @@
+/* ============================================================
+   Hub Monitor Console · 前端逻辑
+   ============================================================ */
+'use strict';
+
+/* ---------- 配置对象（由 index.html 内联脚本注入 window.CFG） ---------- */
+var CFG=window.CFG||{};
+
+var S={
+  view:'dashboard',panel:'overview',
+  nodes:{},overview:null,targets:[],alerts:[],events:[],diag:null,
+  groups:[],group:'',search:'',status:'all',sort:'health',viewMode:'card',
+  selected:new Set(),charts:{},trend:[],timers:{},lastAlertFetch:0,cmdItems:[],cmdIndex:0,
+  history:{},range:60
+};
+
+/* ---------- 工具 ---------- */
+function $(id){return document.getElementById(id)}
+function $$(sel,root){return Array.from((root||document).querySelectorAll(sel))}
+function esc(t){if(t===null||t===undefined)return '';return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
+function fmtBytes(b){b=Number(b)||0;if(!b)return '0 B';var i=Math.min(4,Math.floor(Math.log(b)/Math.log(1024)));return (b/Math.pow(1024,i)).toFixed(i?1:0)+' '+['B','KB','MB','GB','TB'][i]}
+function fmtUptime(s){s=Number(s)||0;var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+'天'+h+'小时':h?h+'小时'+m+'分':m+'分'}
+function fmtDur(s){s=Number(s)||0;var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+' 天 '+h+' 小时':h?h+' 小时 '+m+' 分':m?m+' 分 '+Math.floor(s%60)+' 秒':s+' 秒'}
+function flag(cc){if(!cc||cc.length!==2)return '🏳️';return String.fromCodePoint.apply(null,cc.toUpperCase().split('').map(function(c){return 127397+c.charCodeAt()}))}
+// 在线窗口与后端 onlineWindow 保持一致；后端会在系统信息里下发实际值，
+// 这里只是尚未取到时的保守默认值 —— 早期前后端分别写 25s/30s，
+// 同一个节点会出现「后端说在线、前端说离线」的诡异现象。
+var onlineWindowSec=30;
+function online(s){return (Date.now()-new Date(s.last_update).getTime())/1000<onlineWindowSec}
+function health(s){if(!online(s))return 0;var v=100,c=s.cpu_usage||0,m=s.mem_used_percent||0,d=s.disk_used_percent||0;if(c>70)v-=Math.min(30,c-70);if(m>80)v-=Math.min(25,(m-80)*1.25);if(d>85)v-=Math.min(15,d-85);return Math.max(0,Math.round(v))}
+function hcolor(v){return v>=80?'var(--success)':v>=60?'var(--warning)':'var(--danger)'}
+function one(v){return (Math.round((Number(v)||0)*10)/10).toFixed(1)}
+function cap(total,pct){if(!total||total<=0)return '—';return fmtBytes(total*(pct||0)/100)+' / '+fmtBytes(total)}
+function toast(msg,type){var t=$('toast');t.className='toast'+(type?' '+type:'');t.textContent=msg;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(function(){t.classList.remove('show')},2400)}
+function post(url,data){var b=new URLSearchParams();for(var k in data){if(data[k]!==undefined&&data[k]!==null)b.append(k,data[k])}return fetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b})}
+function postJSON(url,obj){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})}
+function check(r){if(!r.ok)return r.text().then(function(t){throw new Error(t||'请求失败')});return r}
+function installCmd(id,server,token){return CFG.installTmpl.split('__SERVER__').join((server||CFG.serverUrl||location.origin).replace(/\/$/,'')).split('__TOKEN__').join(token||CFG.token).split('__ID__').join(id)}
+function copy(txt){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(txt).then(function(){toast('📋 已复制到剪贴板','ok')},function(){fallbackCopy(txt)})}else fallbackCopy(txt)}
+function fallbackCopy(txt){var t=document.createElement('textarea');t.value=txt;t.style.position='fixed';t.style.left='-9999px';document.body.appendChild(t);t.focus();t.select();try{document.execCommand('copy');toast('📋 已复制','ok')}catch(e){toast('复制失败','err')}document.body.removeChild(t)}
+function statusBadge(on){return on?'<span class="badge ok"><i></i>在线</span>':'<span class="badge err"><i></i>离线</span>'}
+function levelBadge(lv){var m={critical:'严重',warning:'警告',info:'恢复'};var k=(lv==='critical'||lv==='warning')?lv:'info';return '<span class="badge '+k+'"><i></i>'+m[lv]+'</span>'}
+function kindName(k){return {offline:'离线',online:'恢复',cpu:'CPU',mem:'内存',disk:'磁盘',target:'目标不可达',load:'系统负载'}[k]||k||'—'}
+function svgPath(d){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">'+d+'</svg>'}
+
+/* ---------- 主题 / 背景 ---------- */
+function applyTheme(t){document.documentElement.setAttribute('data-theme',t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',t==='dark'?'#0b0d12':'#f7f8fa');renderThemeIcon();applyBackground()}
+function renderThemeIcon(){var b=$('themeBtn');if(!b)return;b.innerHTML=document.documentElement.getAttribute('data-theme')==='dark'
+  ? svgPath('<circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M2 12h2M20 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/>')
+  : svgPath('<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>')}
+function toggleTheme(){var t=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark';applyTheme(t);localStorage.setItem('hm_theme',t);post('/api/settings/theme',{theme:t}).catch(function(){})}
+function applyBackground(){var l=$('bg-layer');if(!l)return;l.className='';l.style.backgroundImage='';l.style.filter='blur('+CFG.bgBlur+'px)';
+  if(CFG.bgType==='bing'){l.style.backgroundImage='url(/api/bing)';l.classList.add('wallpaper')}
+  else if(CFG.bgType==='custom'&&CFG.bgUrl){l.style.backgroundImage='url('+CFG.bgUrl+')';l.classList.add('wallpaper')}}
+
+/* ---------- 路由 ---------- */
+var VIEW_NAMES={dashboard:'概览',nodes:'节点',analytics:'分析',alerts:'告警中心',events:'事件流',targets:'监控目标',sla:'可用性 SLA',maintenance:'维护窗口',diagnostics:'健康诊断',settings:'系统设置'};
+function navigate(view,panel){
+  if(!VIEW_NAMES[view])view='dashboard';
+  // 访客白名单：未登录只可进入 概览/分析，节点页另受"游客可见节点页"开关控制
+  if(!CFG.isAdmin){
+    var guestOk=(view==='dashboard'||view==='analytics'||(view==='nodes'&&CFG.guestNodes));
+    if(!guestOk)view='dashboard';
+  }
+  S.view=view;if(panel)S.panel=panel;
+  $$('.view').forEach(function(v){v.classList.toggle('active',v.id==='view-'+view)});
+  $$('.side-link[data-view]').forEach(function(b){b.classList.toggle('active',b.getAttribute('data-view')===view)});
+  $('crumbCurrent').textContent=VIEW_NAMES[view];
+  if(location.hash!=='#/'+view)history.pushState(null,'','#/'+view);
+  loadView(view);
+  $('content').scrollTop=0;
+  if(window.innerWidth<900)$('sidebar').classList.remove('mobile-open');
+}
+function loadView(view){
+  if(view==='dashboard'){renderKPIs();renderCharts();renderFocus()}
+  if(view==='nodes'){renderNodes();refreshGroupTree()}
+  if(view==='analytics'){renderAnalytics()}
+  if(view==='targets'){loadTargetsFull()}
+  if(view==='alerts'){loadAlerts(true);loadSilences()}
+  if(view==='events'){loadEvents(true)}
+  if(view==='sla'){loadSLA()}
+  if(view==='maintenance'){loadMaintenance()}
+  if(view==='diagnostics'){loadDiag(true)}
+  if(view==='settings'){renderSettings();loadPanel(S.panel,true)}
+}
+
+/* ---------- 数据加载 ---------- */
+function loadAll(){
+  loadStats();loadOverview();
+  if(CFG.isAdmin){loadTargets();loadGroups();loadAlerts();}
+}
+function loadStats(){
+  return fetch('/api/stats').then(function(r){return r.json()}).then(function(d){
+    S.nodes=d||{};var ids=Object.keys(S.nodes);
+    $('navNodeCount').textContent=ids.length;
+    if(S.view==='nodes')renderNodes();
+    if(S.view==='dashboard')renderFocus();
+    if(S.view==='analytics')renderAnalytics();
+    updateDetailIfOpen(ids);
+  }).catch(function(){$('sideStatus').innerHTML='<span class="badge err"><i></i> 连接中断</span>'});
+}
+function loadOverview(){
+  return fetch('/api/overview').then(function(r){return r.json()}).then(function(d){
+    S.overview=d;
+    S.trend.push({t:Date.now(),cpu:d.avg_cpu||0,mem:d.avg_mem||0,disk:d.avg_disk||0});
+    if(S.trend.length>60)S.trend.shift();
+    if(S.view==='dashboard'){renderKPIs();renderCharts()}
+    $('navAlertCount').style.display=(d.critical_24h||d.alerts_24h)?'':'none';
+    $('navAlertCount').textContent=d.critical_24h||d.alerts_24h;
+  }).catch(function(){});
+}
+function loadTargets(){return fetch('/api/settings/get_global_targets').then(function(r){return r.json()}).then(function(d){S.targets=d||[];if(S.view==='nodes')renderNodes()}).catch(function(){})}
+function loadGroups(){
+  var set={};Object.keys(S.nodes).forEach(function(id){var g=S.nodes[id].group||'';if(g)set[g]=1});
+  S.groups=Object.keys(set).sort();return Promise.resolve();
+}
+function loadAlerts(force){
+  if(!CFG.isAdmin)return Promise.resolve();
+  if(!force&&Date.now()-S.lastAlertFetch<20000)return Promise.resolve();
+  S.lastAlertFetch=Date.now();
+  return fetch('/api/settings/alert/history?limit=100').then(function(r){return r.json()}).then(function(d){
+    S.alerts=d.items||[];
+    if(S.view==='alerts')renderAlertsView();
+  }).catch(function(){});
+}
+function loadEvents(force){
+  if(!CFG.isAdmin)return Promise.resolve();
+  return fetch('/api/settings/events?limit=120').then(function(r){return r.json()}).then(function(d){
+    S.events=d.items||[];renderEvents();
+  }).catch(function(){});
+}
+// 渲染诊断结果：蓝/黄/红三态汇总 + 逐项建议
+function renderDiag(){
+  var d=S.diag;if(!d)return;
+  $('diagTime').textContent='检测于 '+(d.checked_at||'—');
+  $('diagSummary').innerHTML=[['ok','正常',d.ok],['warn','警告',d.warn],['error','异常',d.error]].map(function(x){
+    var c=x[0]==='ok'?'var(--success)':x[0]==='warn'?'var(--warning)':'var(--danger)';
+    return '<div class="diag-chip"><div class="k">'+x[1]+'</div><div class="v" style="color:'+c+'">'+(x[2]||0)+'</div></div>';
+  }).join('');
+  var items=d.items||[];
+  $('diagList').innerHTML=items.length?items.map(function(it){
+    var st=it.status==='ok'?'ok':it.status==='warn'?'warn':'err';
+    var ic={ok:'✓',warn:'!',err:'×'}[st];
+    return '<div class="diag-item"><span class="diag-ic '+st+'">'+ic+'</span><div class="diag-body">'+
+      '<div class="diag-name">'+esc(it.name)+'</div>'+
+      '<div class="diag-msg">'+esc(it.message)+'</div>'+
+      (it.hint?'<div class="diag-hint">💡 '+esc(it.hint)+'</div>':'')+'</div></div>';
+  }).join(''):'<div class="empty"><div class="t">暂无诊断结果</div></div>';
+}
+
+function loadDiag(force){
+  if(!CFG.isAdmin)return;
+  if(S.diag&&!force){renderDiag();return}
+  $('diagList').innerHTML='<div class="empty"><div class="t">正在检测…</div></div>';
+  fetch('/api/settings/diagnostics').then(function(r){return r.json()}).then(function(d){
+    S.diag=d;renderDiag();
+  }).catch(function(e){$('diagList').innerHTML='<div class="empty"><div class="t">诊断失败</div><div class="s">'+esc(e.message)+'</div></div>'});
+}
+
+/* ---------- 概览渲染 ---------- */
+function sparkline(data,color){
+  if(!data||data.length<2)return '';
+  var w=76,h=22,min=Math.min.apply(null,data),max=Math.max.apply(null,data),span=max-min||1;
+  var pts=data.map(function(v,i){return (i/(data.length-1)*w).toFixed(1)+','+(h-2-((v-min)/span)*(h-4)).toFixed(1)}).join(' ');
+  return '<svg viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none"><polyline points="'+pts+'" fill="none" stroke="'+color+'" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+}
+function renderKPIs(){
+  var d=S.overview;if(!d)return;
+  var cpuHist=S.trend.map(function(x){return x.cpu}),memHist=S.trend.map(function(x){return x.mem});
+  var items=[
+    {ic:'🖥️',c:'var(--brand)',bg:'var(--brand-soft)',label:'节点总数',val:d.total,unit:'台',foot:'在线率 '+(d.online_pct||0).toFixed(0)+'%',spark:null},
+    {ic:'✅',c:'var(--success)',bg:'var(--success-soft)',label:'在线节点',val:d.online,unit:'台',foot:(d.offline||0)+' 离线 · '+(d.pending||0)+' 待接入',spark:null},
+    {ic:'💚',c:(d.health>=80?'var(--success)':d.health>=60?'var(--warning)':'var(--danger)'),bg:'var(--success-soft)',label:'健康评分',val:d.health,unit:'/100',foot:d.health>=80?'状态优秀':d.health>=60?'需要关注':'存在风险',spark:null},
+    {ic:'⚙️',c:'var(--info)',bg:'var(--info-soft)',label:'平均 CPU',val:one(d.avg_cpu),unit:'%',foot:'在线节点均值',spark:sparkline(cpuHist,'var(--info)')},
+    {ic:'🧠',c:'var(--purple)',bg:'var(--purple-soft)',label:'平均内存',val:one(d.avg_mem),unit:'%',foot:'在线节点均值',spark:sparkline(memHist,'var(--purple)')},
+    {ic:'🌐',c:'var(--cyan)',bg:'var(--cyan-soft)',label:'实时带宽',val:fmtBytes((d.net_in||0)+(d.net_out||0)),unit:'/s',foot:'↓ '+fmtBytes(d.net_in)+' ↑ '+fmtBytes(d.net_out),spark:null}
+  ];
+  $('kpiGrid').innerHTML=items.map(function(k){
+    return '<div class="kpi"><div class="kpi-top"><span class="kpi-icon" style="background:'+k.bg+';color:'+k.c+'">'+k.ic+'</span><span class="kpi-label">'+k.label+'</span></div>'+
+      '<div class="kpi-val" style="color:'+k.c+'">'+k.val+'<span class="kpi-unit">'+k.unit+'</span></div>'+
+      '<div class="kpi-foot"><span class="kpi-trend" style="color:var(--text-3)">'+k.foot+'</span>'+(k.spark?'<span class="kpi-spark">'+k.spark+'</span>':'')+'</div></div>';
+  }).join('');
+}
+function chartOpt(dark,max){
+  var txt=dark?'#98a2b3':'#667085',grid=dark?'rgba(255,255,255,.07)':'rgba(16,24,40,.07)';
+  return {responsive:true,maintainAspectRatio:false,animation:false,interaction:{intersect:false,mode:'index'},
+    plugins:{legend:{display:true,labels:{color:txt,boxWidth:8,padding:12,usePointStyle:true,pointStyle:'circle',font:{size:11}}}},
+    scales:{x:{grid:{display:false},ticks:{color:txt,maxTicksLimit:6,font:{size:10}}},
+      y:{grid:{color:grid,borderDash:[4,4]},ticks:{color:txt,font:{size:10}},beginAtZero:true,max:max||undefined}}};
+}
+function renderCharts(){
+  if(S.trend.length<2)return;
+  $('trendUpdated').textContent='更新于 '+new Date().toLocaleTimeString();
+  var dark=document.documentElement.getAttribute('data-theme')==='dark';
+  var labels=S.trend.map(function(p){return new Date(p.t).toLocaleTimeString()});
+  var mk=function(label,key,color){return {label:label,data:S.trend.map(function(p){return p[key]}),borderColor:color,borderWidth:2,pointRadius:0,pointHoverRadius:3,tension:.35,fill:false}};
+  if(S.charts.res)S.charts.res.destroy();
+  S.charts.res=new Chart($('chartResources').getContext('2d'),{type:'line',data:{labels:labels,datasets:[mk('CPU %','cpu','#2563eb'),mk('内存 %','mem','#7c3aed'),mk('磁盘 %','disk','#d97706')]},options:chartOpt(dark,100)});
+  var ids=Object.keys(S.nodes),healthy=0,warn=0,crit=0,off=0;
+  ids.forEach(function(id){var s=S.nodes[id],h=health(s);if(!online(s))off++;else if(h>=80)healthy++;else if(h>=60)warn++;else crit++});
+  if(S.charts.health)S.charts.health.destroy();
+  S.charts.health=new Chart($('chartHealth').getContext('2d'),{type:'doughnut',data:{labels:['健康','需关注','高风险','离线'],datasets:[{data:[healthy,warn,crit,off],backgroundColor:['#059669','#f59e0b','#dc2626','#98a2b3'],borderWidth:0,hoverOffset:4}]},options:{responsive:true,maintainAspectRatio:false,cutout:'68%',plugins:{legend:{position:'bottom',labels:{color:dark?'#98a2b3':'#667085',boxWidth:8,padding:10,usePointStyle:true,pointStyle:'circle',font:{size:11}}}}}});
+}
+function renderFocus(){
+  var ids=Object.keys(S.nodes).sort(function(a,b){return health(S.nodes[b])-health(S.nodes[a])}).slice(0,6);
+  if(!ids.length){$('focusNodes').innerHTML='<div class="empty"><div class="ic">🛰️</div><div class="t">暂无节点</div><div class="s">到「系统设置 → 接入节点」获取安装命令</div></div>';return}
+  $('focusNodes').innerHTML='<div class="node-grid compact">'+ids.map(function(id){return nodeCardHTML(id,S.nodes[id])}).join('')+'</div>';
+}
+
+/* ---------- 节点卡片 / 表格 ---------- */
+function nodeCardHTML(id,s){
+  var on=online(s),h=health(s),hc=hcolor(h);
+  var chips='';if(s.group)chips+='<span class="badge neutral">'+esc(s.group)+'</span>';
+  if(s.maintenance)chips+='<span class="badge warn">维护中</span>';if(s.alert_muted)chips+='<span class="badge neutral">静音</span>';
+  var m=function(k,label,val,total){
+    return '<div class="ncm" data-metric="'+k+'"><div class="ncm-k"><i></i>'+label+'</div>'+
+      '<div class="ncm-v" style="color:'+(on?hc:'var(--text-3)')+'">'+(on?one(val)+'%':'—')+'</div>'+
+      '<div class="ncm-bar"><i style="width:'+(on?Math.min(100,val):0)+'%"></i></div>'+
+      '<div class="ncm-cap">'+(on&&total?cap(total,val):'')+'</div></div>';
+  };
+  return '<div class="node-card '+(on?'':h<60?'warning':'off')+'" data-id="'+esc(id)+'">'+
+    '<div class="nc-head"><span class="nc-health" style="--hv:'+h+';--hc:'+hc+'" title="健康分 '+h+'"><span>'+h+'</span></span>'+
+      '<div class="nc-id"><div class="nc-name" onclick="openDetail(\''+esc(id)+'\')">'+flag(s.country_code)+' '+esc(s.name||id)+'</div>'+
+      '<div class="nc-meta">'+esc((s.os||'等待接入')+(s.ip&&s.ip!=='Hidden'?' · '+s.ip:''))+'</div></div>'+
+      statusBadge(on)+'</div>'+
+    '<div class="nc-metrics">'+m('cpu','CPU',s.cpu_usage,0)+m('mem','内存',s.mem_used_percent,s.mem_total)+m('disk','磁盘',s.disk_used_percent,s.disk_total)+'</div>'+
+    '<div class="nc-foot">'+
+      '<span class="nc-f">↓ <b>'+fmtBytes(s.net_in_speed)+'</b>/s</span>'+
+      '<span class="nc-f">↑ <b>'+fmtBytes(s.net_out_speed)+'</b>/s</span>'+
+      '<span class="nc-f">⏱ <b>'+fmtUptime(s.uptime)+'</b></span>'+
+      '<span class="nc-f">📶 <b>'+pingVal(s)+'</b></span>'+
+    '</div>'+(chips?'<div style="margin-top:9px;display:flex;gap:5px;flex-wrap:wrap">'+chips+'</div>':'')+'</div>';
+}
+function pingVal(s){
+  if(!s.ping_results)return '—';
+  var ks=Object.keys(s.ping_results);if(!ks.length)return '—';
+  var v=s.ping_results[ks[0]];
+  if(v<0)return '<span style="color:var(--danger)">不可达</span>';
+  return v+'ms';
+}
+function visibleIds(){
+  var q=S.search.toLowerCase().trim();
+  return Object.keys(S.nodes).filter(function(id){
+    var s=S.nodes[id],on=online(s),h=health(s);
+    if(S.group&&(s.group||'')!==S.group)return false;
+    if(S.status==='online'&&!on)return false;
+    if(S.status==='offline'&&on)return false;
+    if(S.status==='warning'&&(on&&h>=80))return false;
+    if(q){var hay=[id,s.name,s.ip,s.os,s.arch,s.version,s.group].join(' ').toLowerCase();if(hay.indexOf(q)<0)return false}
+    return true;
+  });
+}
+function sortedIds(){
+  var ids=visibleIds();
+  return ids.sort(function(a,b){var x=S.nodes[a],y=S.nodes[b];
+    switch(S.sort){
+      case 'name':return (x.name||x.agent_id).localeCompare(y.name||y.agent_id);
+      case 'cpu':return (y.cpu_usage||0)-(x.cpu_usage||0);
+      case 'mem':return (y.mem_used_percent||0)-(x.mem_used_percent||0);
+      case 'disk':return (y.disk_used_percent||0)-(x.disk_used_percent||0);
+      case 'new':return (y.install_time||0)-(x.install_time||0);
+      default:return health(y)-health(x);
+    }
+  });
+}
+function renderNodes(){
+  var ids=sortedIds(),box=$('nodeContainer');
+  $('nodePageDesc').textContent=Object.keys(S.nodes).length+' 台节点 · '+ids.length+' 台符合当前筛选';
+  if(!ids.length){box.innerHTML='<div class="card"><div class="empty"><div class="ic">🔍</div><div class="t">没有匹配的节点</div><div class="s">试试调整搜索词或筛选条件</div></div></div>';return}
+  if(S.viewMode==='table'){box.innerHTML=tableHTML(ids)}
+  else{box.innerHTML='<div class="node-grid '+(S.viewMode==='compact'?'compact':'')+'">'+ids.map(function(id){return nodeCardHTML(id,S.nodes[id])}).join('')+'</div>'}
+  if(CFG.isAdmin)updateBulkBar();
+}
+function tableHTML(ids){
+  var rows=ids.map(function(id){
+    var s=S.nodes[id],on=online(s),h=health(s),hc=hcolor(h);
+    var cb=CFG.isAdmin?'<input type="checkbox" class="t-check" data-id="'+esc(id)+'"'+(S.selected.has(id)?' checked':'')+'>':'';
+    return '<tr>'+cb+
+      '<td class="name" onclick="openDetail(\''+esc(id)+'\')" style="cursor:pointer">'+flag(s.country_code)+' '+esc(s.name||id)+'<div class="card-sub" style="font-family:var(--mono);font-size:10px">'+esc(id)+'</div></td>'+
+      '<td>'+statusBadge(on)+'</td>'+
+      '<td><span class="badge '+(h>=80?'ok':h>=60?'warn':'err')+'">'+h+'</span></td>'+
+      '<td class="mono">'+one(s.cpu_usage)+'<span class="mini-bar" style="--hc:'+hcolor(h)+'"><i style="width:'+Math.min(100,s.cpu_usage||0)+'%"></i></span></td>'+
+      '<td class="mono">'+one(s.mem_used_percent)+'</td>'+
+      '<td class="mono">'+one(s.disk_used_percent)+'</td>'+
+      '<td class="mono">'+fmtBytes(s.net_in_speed)+' / '+fmtBytes(s.net_out_speed)+'</td>'+
+      '<td class="mono">'+fmtUptime(s.uptime)+'</td>'+
+      '<td>'+(s.group?'<span class="badge neutral">'+esc(s.group)+'</span>':'—')+'</td></tr>';
+  }).join('');
+  return '<div class="table-wrap"><table class="data"><thead><tr>'+(CFG.isAdmin?'<th></th>':'')+
+    '<th>节点</th><th>状态</th><th>健康</th><th>CPU</th><th>内存</th><th>磁盘</th><th>↓ / ↑</th><th>运行</th><th>分组</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
+}
+function refreshGroupTree(){
+  var box=$('sidebarGroups');if(!box)return;
+  var html='<div class="side-tree-item'+(S.group?'':' active')+'" data-group="">全部节点<span class="side-tree-count">'+Object.keys(S.nodes).length+'</span></div>';
+  S.groups.forEach(function(g){
+    var n=Object.keys(S.nodes).filter(function(id){return (S.nodes[id].group||'')===g}).length;
+    html+='<div class="side-tree-item'+(S.group===g?' active':'')+'" data-group="'+esc(g)+'"><span class="side-tree-dot" style="background:var(--brand)"></span>'+esc(g)+'<span class="side-tree-count">'+n+'</span></div>';
+  });
+  box.innerHTML=html;
+  var gs=$('nodeGroupFilter');if(gs){var h='<option value="">全部分组</option>'+S.groups.map(function(g){return '<option value="'+esc(g)+'"'+(S.group===g?' selected':'')+'>'+esc(g)+'</option>'}).join('');if(gs.dataset.h!==h){gs.dataset.h=h;gs.innerHTML=h}}
+}
+function updateBulkBar(){
+  var bar=$('bulkBar');if(!bar)return;
+  bar.style.display=S.viewMode==='table'?'':'none';
+  $('bulkCount').textContent='已选 '+S.selected.size;
+}
+
+
+/* ---------- 节点详情抽屉 ---------- */
+var detailId=null,detailCharts={};
+function openDetail(id){
+  var s=S.nodes[id];if(!s)return;detailId=id;
+  $('detailTitle').textContent=flag(s.country_code)+' '+(s.name||id);
+  $('detailSub').textContent=id+' · '+(s.arch||'?')+' · '+(s.version||'—');
+  var on=online(s),h=health(s);
+  var loadTxt=s.load1!==undefined?one(s.load1)+' / '+one(s.load5)+' / '+one(s.load15):'—';
+  var kv=[
+    ['状态',statusBadge(on)+' <span class="badge '+(h>=80?'ok':h>=60?'warn':'err')+'">健康 '+h+'</span>'],
+    ['主机名',esc(s.hostname||'—')],
+    ['操作系统',esc(s.os||'—')+(s.os_release?' <span class="card-sub">'+esc(s.os_release)+'</span>':'')],
+    ['内核版本',esc(s.kernel||'—')],
+    ['IP 地址',(s.ip&&s.ip!=='Hidden')?esc(s.ip):'—'],
+    ['CPU',esc(s.cpu_model||'—')+(s.cpu_cores?' <span class="card-sub">'+s.cpu_cores+' 核</span>':'')],
+    ['系统负载',loadTxt+' <span class="card-sub">1m / 5m / 15m</span>'],
+    ['进程数',s.process_count!==undefined?String(s.process_count)+' 个':'—'],
+    ['内存',cap(s.mem_total,s.mem_used_percent)],
+    ['根分区',cap(s.disk_total,s.disk_used_percent)],
+    ['运行时长',fmtUptime(s.uptime)],
+    ['Agent 运行',s.agent_up_sec!==undefined?fmtUptime(s.agent_up_sec):'—'],
+    ['时区',esc(s.timezone||'—')],
+    ['总流量','↓ '+fmtBytes(s.net_total_in)+' · ↑ '+fmtBytes(s.net_total_out)],
+    ['最后心跳',new Date(s.last_update).toLocaleString()],
+    ['节点分组',s.group?esc(s.group):'—']
+  ];
+  var html='<div class="kv">'+kv.map(function(r){return '<div class="k">'+r[0]+'</div><div class="v">'+r[1]+'</div>'}).join('')+'</div>';
+  // 磁盘分区
+  if((s.partitions||[]).length){
+    html+='<div class="divider"></div><div class="section-title">💽 磁盘分区</div><div class="table-wrap"><table class="data"><thead><tr><th>挂载点</th><th>设备</th><th>类型</th><th>总量</th><th>已用</th><th>使用率</th></tr></thead><tbody>';
+    html+=s.partitions.map(function(p){
+      var c=p.used_pct>=90?'var(--danger)':p.used_pct>=75?'var(--warning)':'var(--success)';
+      return '<tr><td class="name">'+esc(p.mount_point)+'</td><td class="mono">'+esc(p.device||'—')+'</td><td class="mono">'+esc(p.fs_type||'—')+'</td>'+
+        '<td class="mono">'+fmtBytes(p.total)+'</td><td class="mono">'+fmtBytes(p.used)+'</td>'+
+        '<td class="mono" style="color:'+c+';font-weight:700">'+one(p.used_pct)+'%</td></tr>';
+    }).join('');
+    html+='</tbody></table></div>';
+  }
+  // 网卡
+  if((s.interfaces||[]).length){
+    html+='<div class="divider"></div><div class="section-title">🌐 网络接口</div><div class="table-wrap"><table class="data"><thead><tr><th>接口</th><th>MAC</th><th>地址</th><th>累计接收</th><th>累计发送</th></tr></thead><tbody>';
+    html+=s.interfaces.map(function(n){
+      return '<tr><td class="name">'+esc(n.name)+'</td><td class="mono">'+esc(n.mac||'—')+'</td>'+
+        '<td class="mono" style="word-break:break-all">'+((n.addresses||[]).length?(n.addresses||[]).map(esc).join('<br>'):'—')+'</td>'+
+        '<td class="mono">'+fmtBytes(n.bytes_recv)+'</td><td class="mono">'+fmtBytes(n.bytes_sent)+'</td></tr>';
+    }).join('');
+    html+='</tbody></table></div>';
+  }
+  // TCP 连接
+  if(s.tcp_stats&&Object.keys(s.tcp_stats).length){
+    html+='<div class="divider"></div><div class="section-title">🔌 TCP 连接状态</div><div class="row">';
+    html+=Object.keys(s.tcp_stats).sort(function(a,b){return s.tcp_stats[b]-s.tcp_stats[a]}).map(function(k){
+      return '<span class="badge neutral">'+esc(k)+' <b style="margin-left:5px">'+s.tcp_stats[k]+'</b></span>';
+    }).join('');
+    html+='</div>';
+  }
+  // 全部监控目标的当前延迟：早期只显示 ping_results 的第一个键，
+  // 配置了多个目标时其余目标根本看不到，且失败样本(-1)会显示成负数
+  html+='<div class="divider"></div><div class="section-title">🎯 监控目标延迟 <span class="card-sub" id="detailTargetCount"></span></div>';
+  html+='<div class="card"><div class="card-body" style="padding:6px 14px" id="detailTargets"></div></div>';
+  html+='<div class="divider"></div><div class="section-title">历史趋势</div>';
+  html+='<div class="card"><div class="card-body"><div class="chart-box sm"><canvas id="dChartCpu"></canvas></div></div></div>';
+  html+='<div class="card" style="margin-top:10px"><div class="card-head"><h3 class="card-title">延迟趋势 <span class="card-sub">按目标分线</span></h3></div><div class="card-body"><div class="chart-box sm"><canvas id="dChartPing"></canvas></div></div></div>';
+  html+='<div class="card" style="margin-top:10px"><div class="card-head"><h3 class="card-title">系统负载 <span class="card-sub">1 分钟均值</span></h3></div><div class="card-body"><div class="chart-box sm"><canvas id="dChartLoad"></canvas></div></div></div>';
+  html+='<div class="card" style="margin-top:10px"><div class="card-head"><h3 class="card-title">进程数</h3></div><div class="card-body"><div class="chart-box sm"><canvas id="dChartProcs"></canvas></div></div></div>';
+  if(CFG.isAdmin){
+    html+='<div class="divider"></div><div class="section-title">管理操作</div><div class="card"><div class="card-body">'+
+      '<div class="field-row"><div class="field-row-main">维护模式<small>期间不触发任何告警</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="dMaint" '+(s.maintenance?'checked':'')+' onchange="toggleMeta(\''+esc(id)+'\',\'maintenance\',this.checked)"><span class="track"></span></label></div></div>'+
+      '<div class="field-row"><div class="field-row-main">静音告警<small>节点仍正常显示与统计</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="dMute" '+(s.alert_muted?'checked':'')+' onchange="toggleMeta(\''+esc(id)+'\',\'alert_muted\',this.checked)"><span class="track"></span></label></div></div>'+
+      '<div class="field-row"><div class="field-row-main">安装命令<small>自动识别 amd64 / arm64</small></div><div class="field-row-ctl"><button class="btn btn-sm" onclick="copy(installCmd(\''+esc(id)+'\'))">📋 复制</button></div></div>'+
+      '</div></div>';
+  }
+  $('detailBody').innerHTML=html;
+  $('detailDrawer').classList.add('open');
+  renderDetailTargets(id);
+  loadDetailCharts(id);
+}
+// 渲染该节点对所有监控目标的当前探测结果
+function renderDetailTargets(id){
+  var s=S.nodes[id],box=$('detailTargets');if(!s||!box)return;
+  var results=s.ping_results||{};
+  var targets=S.targets.length?S.targets:Object.keys(results).map(function(t){return {target:t,alias:'',type:t.indexOf(':')>=0?'tcp':'icmp'}});
+  $('detailTargetCount').textContent=targets.length+' 个目标';
+  if(!targets.length){box.innerHTML='<div class="empty" style="padding:20px"><div class="t">暂无监控目标</div></div>';return}
+  box.innerHTML=targets.map(function(t){
+    var v=results[t.target];
+    var state,color,txt;
+    if(v===undefined){state='无数据';color='var(--text-3)';txt='—'}
+    else if(v<0){state='不可达';color='var(--danger)';txt='失败'}
+    else{state='正常';color='var(--success)';txt=v+' ms'}
+    return '<div class="field-row"><div class="field-row-main"><b>'+esc(t.alias||t.target)+'</b> <span class="badge '+(t.enabled===false?'neutral':'brand')+'">'+esc((t.type||'').toUpperCase())+'</span>'+
+      '<small class="mono">'+esc(t.target)+'</small></div>'+
+      '<div class="field-row-ctl"><span class="badge" style="color:'+color+';background:transparent"><i style="background:'+color+'"></i>'+state+'</span><b style="font-family:var(--mono);color:'+color+';min-width:58px;text-align:right">'+txt+'</b></div></div>';
+  }).join('');
+}
+
+function closeDetail(){$('detailDrawer').classList.remove('open');detailId=null;Object.keys(detailCharts).forEach(function(k){detailCharts[k].destroy()});detailCharts={}}
+function updateDetailIfOpen(ids){
+  if(!detailId)return;
+  if(ids.indexOf(detailId)<0){closeDetail();return}
+  renderDetailTargets(detailId);
+}
+function loadDetailCharts(id){
+  Object.keys(detailCharts).forEach(function(k){detailCharts[k].destroy()});detailCharts={};
+  fetch('/api/history/full?id='+encodeURIComponent(id)).then(function(r){return r.json()}).then(function(d){
+    var dark=document.documentElement.getAttribute('data-theme')==='dark';
+    var prep=function(list){var r=(list||[]).slice().reverse();return {l:r.map(function(x){return new Date(x.time).toLocaleTimeString()}),v:r.map(function(x){return x.val})}};
+    var cpu=prep(d.cpu);
+    detailCharts.cpu=new Chart($('dChartCpu').getContext('2d'),{type:'line',data:{labels:cpu.l,datasets:[{label:'CPU %',data:cpu.v,borderColor:'#2563eb',borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:'rgba(37,99,235,.08)'}]},options:chartOpt(dark,100)});
+    // 按目标分组：早期所有目标混成一条线，多目标时曲线完全失真
+    var pings=(d.ping||[]).slice().reverse();
+    var byTarget={};
+    pings.forEach(function(x){
+      var k=x.target||'默认目标';
+      if(!byTarget[k])byTarget[k]={};
+      var t=new Date(x.time).getTime();
+      byTarget[k][t]=x.val;
+    });
+    var times=[];
+    Object.keys(byTarget).forEach(function(k){Object.keys(byTarget[k]).forEach(function(t){if(times.indexOf(+t)<0)times.push(+t)})});
+    times.sort(function(a,b){return a-b});
+    var palette=['#059669','#2563eb','#d97706','#7c3aed','#dc2626','#0891b2','#ec4899'];
+    var ds=Object.keys(byTarget).sort().map(function(k,i){
+      var alias=k;
+      for(var j=0;j<S.targets.length;j++){if(S.targets[j].target===k&&S.targets[j].alias){alias=S.targets[j].alias;break}}
+      return {label:alias,data:times.map(function(t){return byTarget[k][t]!==undefined?byTarget[k][t]:null}),
+        borderColor:palette[i%palette.length],borderWidth:2,pointRadius:0,pointHoverRadius:3,spanGaps:true,tension:.35};
+    });
+    detailCharts.ping=new Chart($('dChartPing').getContext('2d'),{type:'line',
+      data:{labels:times.map(function(t){return new Date(t).toLocaleTimeString()}),datasets:ds},
+      options:chartOpt(dark)});
+    // 系统负载与进程数
+    var mkSimple=function(list,color,label){
+      var r=(list||[]).slice();
+      return {labels:r.map(function(x){return new Date(x.time).toLocaleTimeString()}),
+        datasets:[{label:label,data:r.map(function(x){return x.val}),borderColor:color,borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:color+'18'}]};
+    };
+    detailCharts.load=new Chart($('dChartLoad').getContext('2d'),{type:'line',data:mkSimple(d.load,'#7c3aed','Load1'),options:chartOpt(dark)});
+    detailCharts.procs=new Chart($('dChartProcs').getContext('2d'),{type:'line',data:mkSimple(d.procs,'#0891b2','进程数'),options:chartOpt(dark)});
+  }).catch(function(){});
+}
+function toggleMeta(id,key,val){
+  // 一次请求即可：早期版本先发了一个只有 id 的空请求（后端 400），再发真正的请求
+  post('/api/settings/node_meta',{id:id,[key]:val?1:0}).then(check).then(function(){
+    if(S.nodes[id])S.nodes[id][key]=val;
+    toast('已'+(val?'开启':'关闭'),'ok');
+    renderNodes();
+    if(detailId===id){panelLoaded.nodes=0;if(S.view==='settings')renderSettingsNodes()}
+  }).catch(function(){toast('操作失败','err')});
+}
+
+/* ---------- 分析页 ---------- */
+function renderAnalytics(){
+  var sel=$('analyticsNode');
+  if(sel&&!sel.dataset.ready){sel.innerHTML='<option value="">全部节点（均值）</option>'+Object.keys(S.nodes).map(function(id){return '<option value="'+esc(id)+'">'+esc(S.nodes[id].name||id)+'</option>'}).join('');sel.dataset.ready='1'}
+  var id=sel?sel.value:'';
+  if(!id){loadOverviewHistory();loadSLA(true);return}
+  fetch('/api/history/full?id='+encodeURIComponent(id)).then(function(r){return r.json()}).then(function(d){
+    var dark=document.documentElement.getAttribute('data-theme')==='dark';
+    var prep=function(l){var r=(l||[]).slice().reverse();return {l:r.map(function(x){return new Date(x.time).toLocaleTimeString()}),v:r.map(function(x){return x.val})}};
+    [['chartCpu',d.cpu,'#2563eb','CPU %'],['chartMem',d.mem,'#7c3aed','内存 %'],['chartDisk',d.disk,'#d97706','磁盘 %']].forEach(function(c){
+      var p=prep(c[1]);if(S.charts[c[0]])S.charts[c[0]].destroy();
+      S.charts[c[0]]=new Chart($(c[0]).getContext('2d'),{type:'line',data:{labels:p.l,datasets:[{label:c[3],data:p.v,borderColor:c[2],borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:c[2]+'18'}]},options:chartOpt(dark,100)});
+    });
+    var ps=(d.ping||[]).slice().reverse();
+    if(S.charts.chartPing)S.charts.chartPing.destroy();
+    S.charts.chartPing=new Chart($('chartPing').getContext('2d'),{type:'line',data:{labels:ps.map(function(x){return new Date(x.time).toLocaleTimeString()}),datasets:[{label:'延迟 ms',data:ps.map(function(x){return x.val}),borderColor:'#059669',borderWidth:2,pointRadius:0,tension:.35}]},options:chartOpt(dark)});
+  }).catch(function(){});
+}
+function renderAnalyticsFromStats(){
+  var dark=document.documentElement.getAttribute('data-theme')==='dark';
+  var labels=S.trend.map(function(p){return new Date(p.t).toLocaleTimeString()});
+  [['chartCpu','cpu','#2563eb','CPU %'],['chartMem','mem','#7c3aed','内存 %'],['chartDisk','disk','#d97706','磁盘 %']].forEach(function(c){
+    if(S.charts[c[0]])S.charts[c[0]].destroy();
+    S.charts[c[0]]=new Chart($(c[0]).getContext('2d'),{type:'line',data:{labels:labels,datasets:[{label:c[3],data:S.trend.map(function(p){return p[c[1]]}),borderColor:c[2],borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:c[2]+'18'}]},options:chartOpt(dark,100)});
+  });
+  if(S.charts.chartPing)S.charts.chartPing.destroy();
+  S.charts.chartPing=new Chart($('chartPing').getContext('2d'),{type:'line',data:{labels:labels,datasets:[{label:'平均延迟 ms',data:S.trend.map(function(){var vals=Object.keys(S.nodes).map(function(id){return S.nodes[id].ping_results?Object.values(S.nodes[id].ping_results)[0]:0}).filter(Boolean);return vals.length?vals.reduce(function(a,b){return a+b},0)/vals.length:0}),borderColor:'#059669',borderWidth:2,pointRadius:0,tension:.35}]},options:chartOpt(dark)});
+}
+
+/* ---------- 告警中心 ---------- */
+function renderAlertsView(){
+  var a=S.alerts;
+  var c24=(S.overview&&S.overview.critical_24h)||0;
+  $('alertStats').innerHTML=[
+    ['24h 告警总数',a.length,'var(--brand)'],['严重告警',c24,'var(--danger)'],
+    ['涉及节点',new Set(a.map(function(x){return x.agent_id})).size,'var(--warning)']
+  ].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div></div>'}).join('');
+  // 活跃告警：最近 24h 内非恢复类且级别为 warning/critical 的记录（去重：节点+类型取最新）
+  var seen={},active=[];
+  a.forEach(function(x){
+    if(x.level==='info')return;
+    var k=(x.agent_id||'')+'|'+(x.kind||'');
+    if(seen[k])return;seen[k]=1;active.push(x);
+  });
+  $('activeAlerts').innerHTML=active.length?active.slice(0,12).map(function(x){
+    return '<div class="field-row"><div class="field-row-main"><div style="font-weight:600">'+levelBadge(x.level)+' <b>'+kindName(x.kind)+'</b> · '+esc(x.node_name||x.agent_id)+'</div>'+
+      '<small>'+esc((x.message||'').replace(/\n/g,' · '))+'</small></div>'+
+      '<div class="field-row-ctl"><span class="card-sub">'+esc((x.created_at||'').replace('T',' ').slice(0,16))+'</span>'+
+      (CFG.isAdmin?'<button class="btn btn-xs" onclick="ackAlert(\''+esc(x.agent_id)+'\',\''+esc(x.kind)+'\')">确认</button>':'')+'</div></div>';
+  }).join(''):'<div class="empty"><div class="ic">✅</div><div class="t">暂无活跃告警</div></div>';
+  var kind=$('alertKindFilter').value;
+  var rows=a.filter(function(x){return !kind||kind==='all'||x.kind===kind}).slice(0,80);
+  $('alertHistoryBody').innerHTML=rows.length?rows.map(function(x){
+    return '<tr><td class="mono">'+esc((x.created_at||'').replace('T',' ').slice(0,19))+'</td><td>'+esc(x.node_name||x.agent_id)+'</td><td>'+kindName(x.kind)+'</td><td>'+levelBadge(x.level)+'</td><td>'+esc((x.message||'').replace(/\n/g,' · '))+'</td></tr>';
+  }).join(''):'<tr><td colspan="5" class="empty">暂无告警记录</td></tr>';
+}
+function ackAlert(id,kind){
+  postJSON('/api/settings/alerts/ack-bulk',{ids:[id],kind:kind}).then(check).then(function(r){toast('已确认 '+r.count+' 条告警','ok');loadAlerts(true)}).catch(function(e){toast('操作失败','err')});
+}
+
+/* ---------- 临时静默 ---------- */
+function loadSilences(){
+  if(!CFG.isAdmin)return;
+  fetch('/api/settings/silences').then(function(r){return r.json()}).then(function(d){
+    var items=(d.items||[]).filter(function(x){return x.active});
+    $('silenceList').innerHTML=items.length?items.map(function(x){
+      var left=Math.max(0,Math.floor((new Date(x.expires_at).getTime()-Date.now())/60000));
+      return '<div class="field-row"><div class="field-row-main"><b>🔇 '+(x.kind?esc(x.kind.toUpperCase()):'全部告警')+'</b> '+
+        (x.agent_id?'<span class="badge neutral">'+esc(S.nodes[x.agent_id]?S.nodes[x.agent_id].name:x.agent_id)+'</span>':'<span class="badge neutral">全部节点</span>')+
+        '<small>'+esc(x.reason||'无说明')+'</small></div>'+
+        '<div class="field-row-ctl"><span class="badge warn">剩 '+left+' 分钟</span><button class="btn btn-xs" onclick="delSilence('+x.id+')">解除</button></div></div>';
+    }).join(''):'<div class="ap-sub">暂无生效的静默规则</div>';
+  }).catch(function(){});
+}
+function delSilence(id){postJSON('/api/settings/silences/delete',{id:id}).then(check).then(function(){toast('已解除静默','ok');loadSilences()}).catch(function(){})}
+function openSilenceDialog(){
+  var nodes='<option value="">全部节点</option>'+Object.keys(S.nodes).map(function(id){return '<option value="'+esc(id)+'">'+esc(S.nodes[id].name||id)+'</option>'}).join('');
+  var body='<div class="field"><label>节点</label><select class="input" id="silNode">'+nodes+'</select></div>'+
+    '<div class="field"><label>告警类型</label><select class="input" id="silKind"><option value="">全部类型</option><option value="offline">离线</option><option value="cpu">CPU</option><option value="mem">内存</option><option value="disk">磁盘</option><option value="target">目标不可达</option></select></div>'+
+    '<div class="field"><label>静默时长（分钟）</label><input class="input" id="silMin" type="number" value="30" min="1" max="10080"></div>'+
+    '<div class="field"><label>原因</label><input class="input" id="silReason" placeholder="例如 正在排查网络抖动"></div>';
+  askConfirm('临时静默告警',body,function(){
+    var m=+$('silMin').value;
+    if(!m||m<1||m>10080){toast('时长需在 1~10080 分钟','warn');return false}
+    postJSON('/api/settings/silences',{agent_id:$('silNode').value,kind:$('silKind').value,minutes:m,reason:$('silReason').value.trim()})
+      .then(check).then(function(){toast('已静默 '+m+' 分钟','ok');loadSilences()}).catch(function(e){toast(e.message,'err')});
+  },true,'静默');
+}
+
+/* ---------- 事件流 ---------- */
+function renderEvents(){
+  if(!S.events.length){$('eventTimeline').innerHTML='<div class="empty"><div class="ic">📋</div><div class="t">暂无事件</div></div>';return}
+  $('eventTimeline').innerHTML=S.events.map(function(e){
+    var c=e.level==='critical'?'var(--danger)':e.level==='warning'?'var(--warning)':e.level==='success'?'var(--success)':'var(--info)';
+    return '<div class="tl-item"><span class="tl-dot" style="color:'+c+';background:'+c+'"></span><div class="tl-body">'+
+      '<div class="tl-head"><span class="tl-title">'+esc(e.title)+'</span><span class="badge '+(e.kind==='alert'?'warn':e.kind==='audit'?'brand':'neutral')+'">'+({alert:'告警',audit:'操作',node:'节点'}[e.kind]||e.kind)+'</span><span class="tl-time">'+esc(e.created_at)+'</span></div>'+
+      '<div class="tl-detail">'+esc(e.detail||'')+'</div><div class="tl-actor">'+esc(e.actor||'系统')+'</div></div></div>';
+  }).join('');
+}
+
+/* ============================================================
+   监控目标工作区
+   ============================================================ */
+var TARGET_TEMPLATES=[
+  {target:'8.8.8.8:53',alias:'Google DNS',group:'公网 DNS'},
+  {target:'1.1.1.1:53',alias:'Cloudflare DNS',group:'公网 DNS'},
+  {target:'223.5.5.5:53',alias:'阿里 DNS',group:'公网 DNS'},
+  {target:'119.29.29.29:53',alias:'腾讯 DNS',group:'公网 DNS'},
+  {target:'114.114.114.114',alias:'114 DNS',group:'公网 DNS'},
+  {target:'1.0.0.1',alias:'Cloudflare ICMP',group:'公网 DNS'},
+  {target:'baidu.com:443',alias:'百度 HTTPS',group:'常用站点'},
+  {target:'github.com:443',alias:'GitHub',group:'常用站点'}
+];
+var targetState={search:'',group:'',filter:'all',health:[],detail:null,hours:24};
+
+function loadTargetsFull(){
+  if(CFG.isAdmin)fetch('/api/settings/agent_interval').then(function(r){return r.json()}).then(function(d){
+    $('cfgHeartbeat').value=d.heartbeat_sec||5;$('cfgPing').value=d.ping_sec||20;
+  }).catch(function(){});
+  loadTargets().then(function(){return fetch('/api/targets/health').then(function(r){return r.json()})}).then(function(d){
+    targetState.health=d.items||[];
+    var badge=$('navTargetCount');if(badge){badge.style.display=S.targets.length?'':'none';badge.textContent=S.targets.length}
+    renderTargetStats();renderTargetGroups();renderTargetsTable();
+  }).catch(function(){});
+}
+function renderTargetStats(){
+  var hs=targetState.health,ok=0,bad=0,dis=0;
+  hs.forEach(function(h){if(!h.enabled)dis++;else if(h.nodes_down>0||h.success_rate<95)bad++;else ok++});
+  var rates=hs.filter(function(h){return h.samples>0}).map(function(h){return h.success_rate});
+  var avg=rates.length?rates.reduce(function(a,b){return a+b},0)/rates.length:0;
+  $('targetStats').innerHTML=[
+    ['目标总数',S.targets.length,'var(--brand)','下发至全部 Agent'],
+    ['健康目标',ok,'var(--success)','全部节点可达'],
+    ['异常目标',bad,'var(--danger)','存在丢包或不可达'],
+    ['平均成功率',one(avg)+'%','var(--info)',rates.length+' 个目标有采样'],
+    ['已停用',dis,'var(--text-3)','不参与探测']
+  ].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div><div class="s">'+x[3]+'</div></div>'}).join('');
+}
+function renderTargetGroups(){
+  var set={};S.targets.forEach(function(t){if(t.group)set[t.group]=1});
+  var sel=$('targetGroup'),cur=targetState.group;
+  var h='<option value="">全部分组</option>'+Object.keys(set).sort().map(function(g){return '<option value="'+esc(g)+'"'+(cur===g?' selected':'')+'>'+esc(g)+'</option>'}).join('');
+  if(sel.dataset.h!==h){sel.dataset.h=h;sel.innerHTML=h}
+}
+function visibleTargets(){
+  var q=targetState.search.toLowerCase().trim();
+  return targetState.health.filter(function(h){
+    if(targetState.group&&(h.group||'')!==targetState.group)return false;
+    if(targetState.filter==='disabled'&&h.enabled)return false;
+    if(targetState.filter==='healthy'&&(!h.enabled||h.nodes_down>0||h.success_rate<95))return false;
+    if(targetState.filter==='degraded'&&(!h.enabled||(h.nodes_down===0&&h.success_rate>=95)))return false;
+    if(q&&[h.target,h.alias,h.group,h.type].join(' ').toLowerCase().indexOf(q)<0)return false;
+    return true;
+  });
+}
+function renderTargetsTable(){
+  var hs=visibleTargets();
+  if(!hs.length){$('targetBody').innerHTML='<tr><td colspan="9" class="empty"><div class="ic">🎯</div><div class="t">没有匹配的目标</div><div class="s">点击「新建目标」或从模板快速添加</div></td></tr>';return}
+  $('targetBody').innerHTML=hs.map(function(h){
+    var healthy=h.enabled&&h.nodes_down===0&&h.success_rate>=95;
+    var st=h.enabled?(healthy?'<span class="badge ok"><i></i>可达</span>':'<span class="badge warn"><i></i>异常</span>'):'<span class="badge neutral">已停用</span>';
+    var nodes=h.nodes_up+h.nodes_down+h.no_data;
+    var rate=h.samples?one(h.success_rate)+'%':'—';
+    var rc=h.samples?(h.success_rate>=95?'var(--success)':h.success_rate>=80?'var(--warning)':'var(--danger)'):'var(--text-3)';
+    return '<tr>'+
+      '<td><input type="checkbox" class="target-pick t-check" value="'+esc(h.target)+'"></td>'+
+      '<td class="name"><div style="cursor:pointer" onclick="showTargetDetail(\''+escJs(h.target)+'\')">'+esc(h.alias||h.target)+'</div><div class="card-sub mono" style="font-size:10px">'+esc(h.target)+'</div></td>'+
+      '<td><span class="badge neutral">'+h.type.toUpperCase()+'</span></td>'+
+      '<td>'+(h.group?'<span class="badge brand">'+esc(h.group)+'</span>':'—')+'</td>'+
+      '<td>'+st+' <span class="card-sub">'+h.nodes_up+'/'+nodes+'</span>'+(h.nodes_down?'<span class="card-sub" style="color:var(--danger)"> '+h.nodes_down+' 不可达</span>':'')+'</td>'+
+      '<td class="mono" style="color:'+rc+';font-weight:700">'+rate+'</td>'+
+      '<td class="mono">'+(h.avg_delay?one(h.avg_delay)+' / '+one(h.p95_delay)+' ms':'—')+'</td>'+
+      '<td class="mono">'+h.samples+'</td>'+
+      '<td><div style="display:flex;gap:5px;flex-wrap:wrap">'+
+        '<label class="switch" title="启用/停用"><input type="checkbox" '+(h.enabled?'checked':'')+' onchange="toggleTarget(\''+escJs(h.target)+'\',this.checked)"><span class="track" style="width:30px;height:17px"><i style="top:2px;left:2px;width:11px;height:11px"></i></span></label>'+
+        '<button class="btn btn-xs" onclick="editTarget(\''+escJs(h.target)+'\')">编辑</button>'+
+        '<button class="btn btn-xs" onclick="showTargetDetail(\''+escJs(h.target)+'\')">趋势</button>'+
+        '<button class="btn btn-xs btn-danger" onclick="deleteTarget(\''+escJs(h.target)+'\')">删除</button>'+
+      '</div></td></tr>';
+  }).join('');
+}
+function escJs(v){return String(v).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')}
+
+function toggleTarget(target,on){
+  var t=S.targets.filter(function(x){return x.target===target})[0];if(!t)return;
+  t.enabled=on;saveTargets().then(function(){toast(on?'目标已启用':'目标已停用','ok')}).catch(function(e){toast('保存失败: '+e.message,'err')});
+}
+function deleteTarget(target){
+  askConfirm('删除监控目标','删除后所有 Agent 将不再探测该目标，历史记录保留。',function(){
+    S.targets=S.targets.filter(function(x){return x.target!==target});
+    saveTargets().then(function(){toast('已删除','ok')}).catch(function(e){toast('删除失败: '+e.message,'err')});
+  });
+}
+function editTarget(target){
+  var t=S.targets.filter(function(x){return x.target===target})[0];if(!t)return;
+  openTargetDialog(t);
+}
+function openTargetDialog(existing){
+  var t=existing||{target:'',alias:'',group:'',timeout:2,enabled:true};
+  var tmpl='<div style="max-height:150px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:8px">'+
+    TARGET_TEMPLATES.map(function(x,i){return '<div class="cmd-item" onclick="applyTemplate('+i+')"><span class="ic">🎯</span><span class="t">'+esc(x.alias)+' <span class="card-sub">'+esc(x.target)+'</span></span></div>'}).join('')+'</div>';
+  var body='<div class="field"><label>目标地址</label><input class="input" id="tAddr" value="'+esc(t.target)+'" placeholder="8.8.8.8 或 1.1.1.1:53"><div class="field-hint">不带冒号 = ICMP Ping；带 :端口 = TCP 探测</div></div>'+
+    '<div class="field"><label>别名</label><input class="input" id="tAlias" value="'+esc(t.alias||'')+'" placeholder="便于识别的名称"></div>'+
+    '<div class="field"><label>分组</label><input class="input" id="tGroup" value="'+esc(t.group||'')+'" placeholder="例如 公网 DNS"></div>'+
+    '<div class="field"><label>超时（秒）</label><input class="input" id="tTimeout" type="number" min="1" max="30" value="'+(t.timeout||2)+'"></div>'+
+    '<div class="section-title">常用模板</div>'+tmpl;
+  askConfirm(existing?'编辑监控目标':'新建监控目标',body,function(){
+    var addr=$('tAddr').value.trim();
+    if(!addr){toast('请填写目标地址','warn');return false}
+    var dup=S.targets.filter(function(x){return x.target===addr&&x.target!==t.target})[0];
+    if(dup){toast('该目标已存在','warn');return false}
+    var nt={target:addr,alias:$('tAlias').value.trim(),group:$('tGroup').value.trim(),
+      timeout:Math.min(30,Math.max(1,+$('tTimeout').value||2)),enabled:true,
+      type:addr.indexOf(':')>=0?'tcp':'icmp'};
+    if(existing){var i=S.targets.indexOf(existing);S.targets[i]=nt}else{S.targets.push(nt)}
+    saveTargets().then(function(){toast('目标已保存','ok')}).catch(function(e){toast('保存失败: '+e.message,'err')});
+  },true,existing?'保存':'添加');
+}
+function applyTemplate(i){var x=TARGET_TEMPLATES[i];$('tAddr').value=x.target;$('tAlias').value=x.alias;$('tGroup').value=x.group}
+
+function showTargetDetail(target){
+  targetState.detail=target;targetState.hours=24;
+  $('targetDetailCard').style.display='';
+  $('targetDetailTitle').textContent='📈 '+(targetState.health.filter(function(h){return h.target===target})[0]||{}).alias||target;
+  loadTargetHistory();
+}
+function loadTargetHistory(){
+  if(!targetState.detail)return;
+  fetch('/api/settings/targets/history?target='+encodeURIComponent(targetState.detail)+'&hours='+targetState.hours).then(function(r){return r.json()}).then(function(d){
+    var items=d.items||[];
+    var dark=document.documentElement.getAttribute('data-theme')==='dark';
+    var labels=items.map(function(x){return x.time});
+    if(!items.length){toast('该时间范围内暂无采样','warn');return}
+    var opt=chartOpt(dark);opt.scales.y.max=undefined;
+    ['chartTargetDelay','chartTargetRate'].forEach(function(id){if(S.charts[id])S.charts[id].destroy()});
+    S.charts.chartTargetDelay=new Chart($('chartTargetDelay').getContext('2d'),{type:'line',data:{labels:labels,datasets:[
+      {label:'平均',data:items.map(function(x){return x.avg}),borderColor:'#2563eb',borderWidth:2,pointRadius:0,tension:.35},
+      {label:'P95',data:items.map(function(x){return x.p95}),borderColor:'#d97706',borderWidth:2,pointRadius:0,tension:.35}
+    ]},options:opt});
+    var opt2=chartOpt(dark,100);
+    S.charts.chartTargetRate=new Chart($('chartTargetRate').getContext('2d'),{type:'line',data:{labels:labels,datasets:[
+      {label:'成功率 %',data:items.map(function(x){return x.rate}),borderColor:'#059669',borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:'rgba(5,150,105,.08)'}
+    ]},options:opt2});
+  }).catch(function(){});
+}
+function saveIntervals(){
+  var hb=+$('cfgHeartbeat').value,pg=+$('cfgPing').value;
+  post('/api/settings/agent_interval',{heartbeat_sec:hb,ping_sec:pg}).then(check)
+    .then(function(){toast('采集频率已保存，下个心跳生效','ok')}).catch(function(e){toast(e.message,'err')});
+}
+function exportTargets(){
+  var rows=[['目标','别名','类型','分组','超时','启用']].concat(S.targets.map(function(t){return [t.target,t.alias||'',t.type||'',t.group||'',t.timeout||2,t.enabled?'是':'否']}));
+  var csv='\uFEFF'+rows.map(function(r){return r.map(function(c){return '"'+String(c).replace(/"/g,'""')+'"'}).join(',')}).join('\n');
+  var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download='monitor-targets.csv';a.click();URL.revokeObjectURL(a.href);
+  toast('已导出','ok');
+}
+function importTargets(){
+  var inp=document.createElement('input');inp.type='file';inp.accept='.csv,.txt';
+  inp.onchange=function(){
+    var f=inp.files[0];if(!f)return;
+    var r=new FileReader();r.onload=function(){
+      var lines=String(r.result).replace(/^\uFEFF/,'').split(/\r?\n/).filter(Boolean);
+      var added=0;
+      lines.forEach(function(line,i){
+        var parts=line.split(',').map(function(x){return x.replace(/^"|"$/g,'').trim()});
+        var addr=i===0&&parts[0]==='目标'?null:parts[0];
+        if(!addr||S.targets.some(function(t){return t.target===addr}))return;
+        S.targets.push({target:addr,alias:parts[1]||'',group:parts[3]||'',timeout:Math.min(30,Math.max(1,+parts[4]||2)),enabled:true,type:addr.indexOf(':')>=0?'tcp':'icmp'});added++;
+      });
+      if(added){saveTargets().then(function(){toast('导入 '+added+' 个目标','ok')}).catch(function(e){toast('导入失败: '+e.message,'err')})}else toast('没有新增目标','warn');
+    };r.readAsText(f);
+  };inp.click();
+}
+
+/* ---------- 真实历史聚合 ---------- */
+function loadOverviewHistory(){
+  var sel=$('rangeSelect'),m=sel?+sel.value:60;
+  fetch('/api/history/overview?minutes='+m).then(function(r){return r.json()}).then(function(d){
+    var items=d.items||[];
+    if(!items.length){toast('该时间范围内暂无历史数据','warn');return}
+    var dark=document.documentElement.getAttribute('data-theme')==='dark';
+    var labels=items.map(function(x){return x.time});
+    var mk=function(label,key,color,fill){return {label:label,data:items.map(function(x){return x[key]}),borderColor:color,borderWidth:2,pointRadius:0,pointHoverRadius:3,tension:.35,fill:!!fill,backgroundColor:color+'18'}};
+    if(S.charts.res)S.charts.res.destroy();
+    S.charts.res=new Chart($('chartResources').getContext('2d'),{type:'line',data:{labels:labels,datasets:[mk('CPU %','cpu','#2563eb'),mk('内存 %','mem','#7c3aed'),mk('磁盘 %','disk','#d97706')]},options:chartOpt(dark,100)});
+    $('trendUpdated').textContent=items.length+' 个采样点 · 来自数据库';
+    // 分析页三张图也用真实历史
+    [['chartCpu','cpu','#2563eb','CPU %'],['chartMem','mem','#7c3aed','内存 %'],['chartDisk','disk','#d97706','磁盘 %']].forEach(function(c){
+      if(S.charts[c[0]])S.charts[c[0]].destroy();
+      S.charts[c[0]]=new Chart($(c[0]).getContext('2d'),{type:'line',data:{labels:labels,datasets:[mk(c[3],c[1],c[2],true)]},options:chartOpt(dark,100)});
+    });
+    if(S.charts.chartPing)S.charts.chartPing.destroy();
+    S.charts.chartPing=new Chart($('chartPing').getContext('2d'),{type:'line',data:{labels:labels,datasets:[mk('延迟 ms','ping','#059669',true)]},options:chartOpt(dark)});
+  }).catch(function(){});
+}
+
+/* ---------- SLA ---------- */
+function loadSLA(inAnalytics){
+  fetch('/api/sla').then(function(r){return r.json()}).then(function(d){
+    var h24=d.h24||{},h168=d.h168||{},h720=d.h720||{};
+    var cards=[
+      ['最近 24 小时',h24.overall||0,'var(--success)'],['最近 7 天',h168.overall||0,'var(--info)'],['最近 30 天',h720.overall||0,'var(--purple)']
+    ];
+    var html=cards.map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+one(x[1])+'%</div><div class="s"><span style="display:inline-block;width:60px;height:4px;background:var(--surface-3);border-radius:99px;vertical-align:middle"><i style="display:block;height:100%;width:'+Math.min(100,x[1])+'%;background:'+x[2]+';border-radius:99px"></i></span></div></div>'}).join('');
+    $('slaStats').innerHTML=html;
+    var a=$('analyticsSla');if(a){a.style.display='';a.innerHTML=html}
+    var ns=(h24.nodes||[]).slice().sort(function(x,y){return x.sla-y.sla});
+    $('slaBody').innerHTML=ns.length?ns.map(function(n){
+      var v=one(n.sla),c=v>=99?'var(--success)':v>=95?'var(--warning)':'var(--danger)';
+      return '<tr><td class="name">'+esc(n.name||n.agent_id)+'</td><td class="mono" style="color:'+c+';font-weight:700">'+v+'%</td><td class="mono">'+one((h168.nodes||[]).filter(function(x){return x.agent_id===n.agent_id})[0]?.sla||0)+'%</td><td class="mono">'+one((h720.nodes||[]).filter(function(x){return x.agent_id===n.agent_id})[0]?.sla||0)+'%</td><td class="mono">'+(n.samples||0)+'</td></tr>';
+    }).join(''):'<tr><td colspan="5" class="empty">暂无采样数据（每分钟采样一次，运行一段时间后可见）</td></tr>';
+  }).catch(function(){});
+}
+
+/* ---------- 维护窗口 ---------- */
+function loadMaintenance(){
+  fetch('/api/settings/maintenance').then(function(r){return r.json()}).then(function(d){
+    var ws=d.items||[];
+    var badge=$('navMaintCount');if(badge){badge.style.display=d.active_count?'':'none';badge.textContent=d.active_count}
+    $('maintBody').innerHTML=ws.length?ws.map(function(w){
+      var scope=w.agent_id?(S.nodes[w.agent_id]?esc(S.nodes[w.agent_id].name):esc(w.agent_id)):'全部节点';
+      var period=w.kind==='once'?((w.start_at||'').replace('T',' ').slice(0,16)+' → '+(w.end_at||'').replace('T',' ').slice(0,16)):(w.kind==='daily'?'每天 '+w.time_start+'-'+w.time_end:'每周 ['+w.weekdays+'] '+w.time_start+'-'+w.time_end);
+      return '<tr><td class="name">'+esc(w.name)+'</td><td>'+scope+'</td><td><span class="badge neutral">'+({once:'一次性',daily:'每日',weekly:'每周'}[w.kind]||w.kind)+'</span></td><td class="mono">'+esc(period)+'</td><td>'+esc(w.reason||'—')+'</td><td>'+(w.active?'<span class="badge ok"><i></i>生效中</span>':w.enabled?'<span class="badge warn"><i></i>待生效</span>':'<span class="badge neutral">已停用</span>')+'</td>'+
+        '<td><div style="display:flex;gap:5px"><button class="btn btn-xs" onclick="toggleMaint('+w.id+','+(!w.enabled)+')">'+(w.enabled?'停用':'启用')+'</button><button class="btn btn-xs btn-danger" onclick="delMaint('+w.id+')">删除</button></div></td></tr>';
+    }).join(''):'<tr><td colspan="7" class="empty"><div class="ic">📅</div><div class="t">暂无维护窗口</div><div class="s">计划内维护前创建窗口，避免告警刷屏</div></td></tr>';
+  }).catch(function(){});
+}
+function toggleMaint(id,on){postJSON('/api/settings/maintenance/toggle',{id:id,enabled:on}).then(check).then(function(){toast('已'+(on?'启用':'停用'),'ok');loadMaintenance()}).catch(function(){})}
+function delMaint(id){askConfirm('删除维护窗口','删除后该窗口不再抑制告警。',function(){postJSON('/api/settings/maintenance/delete',{id:id}).then(check).then(function(){toast('已删除','ok');loadMaintenance()}).catch(function(){})})}
+function openMaintDialog(){
+  var opts='<option value="">全部节点</option>'+Object.keys(S.nodes).map(function(id){return '<option value="'+esc(id)+'">'+esc(S.nodes[id].name||id)+'</option>'}).join('');
+  var wd='';for(var i=0;i<7;i++){wd+='<label style="display:inline-flex;align-items:center;gap:4px;margin-right:9px;font-size:11.5px"><input type="checkbox" class="maint-wd" value="'+i+'" style="width:auto;height:auto">'+['日','一','二','三','四','五','六'][i]+'</label>'}
+  var body='<div class="field"><label>窗口名称</label><input class="input" id="mName" placeholder="例如 每周日凌晨维护"></div>'+
+    '<div class="field"><label>适用节点</label><select class="input" id="mAgent">'+opts+'</select></div>'+
+    '<div class="field"><label>类型</label><select class="input" id="mKind" onchange="maintKindChange()"><option value="weekly">每周</option><option value="daily">每日</option><option value="once">一次性</option></select></div>'+
+    '<div id="mOnce" style="display:none"><div class="field"><label>开始时间</label><input class="input" type="datetime-local" id="mStart"></div><div class="field"><label>结束时间</label><input class="input" type="datetime-local" id="mEnd"></div></div>'+
+    '<div id="mWeekly"><div class="field"><label>选择星期</label><div>'+wd+'</div></div><div class="toolbar" style="margin:0"><input class="input" id="mTimeStart" value="02:00" placeholder="开始 HH:MM"><input class="input" id="mTimeEnd" value="04:00" placeholder="结束 HH:MM"></div></div>'+
+    '<div class="field" style="margin-top:14px"><label>原因（可选）</label><input class="input" id="mReason" placeholder="例如 系统升级"></div>';
+  askConfirm('新建维护窗口',body,function(){
+    var kind=$('mKind').value,days=$$('.maint-wd').filter(function(c){return c.checked}).map(function(c){return c.value}).join(',');
+    var req={name:$('mName').value.trim(),agent_id:$('mAgent').value,kind:kind,reason:$('mReason').value.trim(),enabled:true,
+      weekdays:days,time_start:$('mTimeStart').value,time_end:$('mTimeEnd').value};
+    if(kind==='once'){if(!$('mStart').value||!$('mEnd').value){toast('请填写起止时间','warn');return false}req.start_at=new Date($('mStart').value).toISOString();req.end_at=new Date($('mEnd').value).toISOString()}
+    else if(kind==='weekly'&&!days){toast('请至少选择一天','warn');return false}
+    postJSON('/api/settings/maintenance',req).then(check).then(function(){toast('窗口已创建','ok');loadMaintenance()}).catch(function(e){toast(e.message,'err')});
+  },true,'创建');
+}
+function maintKindChange(){var k=$('mKind').value;$('mOnce').style.display=k==='once'?'':'none';$('mWeekly').style.display=k==='once'?'none':''}
+
+/* ---------- 命令面板 ---------- */
+function openCmd(){
+  $('cmdOverlay').classList.add('open');$('cmdInput').value='';S.cmdIndex=0;renderCmd('');setTimeout(function(){$('cmdInput').focus()},30);
+}
+function closeCmd(){$('cmdOverlay').classList.remove('open')}
+function renderCmd(q){
+  q=q.toLowerCase().trim();var items=[];
+  var cmds=[
+    {g:'导航',ic:'📊',t:'前往概览',act:function(){navigate('dashboard')}},
+    // 访客只保留白名单入口；管理员可看全部导航
+    (CFG.isAdmin||CFG.guestNodes)?{g:'导航',ic:'🖥️',t:'前往节点管理',act:function(){navigate('nodes')}}:null,
+    {g:'导航',ic:'📈',t:'前往性能分析',act:function(){navigate('analytics')}},
+    CFG.isAdmin?{g:'导航',ic:'🚨',t:'前往告警中心',act:function(){navigate('alerts')}}:null,
+    CFG.isAdmin?{g:'导航',ic:'🕘',t:'前往事件流',act:function(){navigate('events')}}:null,
+    CFG.isAdmin?{g:'导航',ic:'🩺',t:'前往健康诊断',act:function(){navigate('diagnostics')}}:null,
+    CFG.isAdmin?{g:'导航',ic:'⚙️',t:'前往系统设置',act:function(){navigate('settings')}}:null,
+    {g:'操作',ic:'🔄',t:'立即刷新数据',act:function(){loadStats();loadOverview()}},
+    {g:'操作',ic:'🌓',t:'切换明暗主题',act:toggleTheme},
+    CFG.isAdmin?{g:'操作',ic:'🩺',t:'运行健康诊断',act:function(){navigate('diagnostics');loadDiag(true)}}:null
+  ];
+  cmds.forEach(function(c){if(!c)return;if(!q||c.t.toLowerCase().indexOf(q)>=0)items.push(c)});
+  if(CFG.isAdmin||CFG.guestNodes)Object.keys(S.nodes).forEach(function(id){
+    var s=S.nodes[id],hay=(s.name||'')+' '+id+' '+(CFG.isAdmin?(s.ip||''):'')+' '+(s.group||'');
+    if(!q||hay.toLowerCase().indexOf(q)>=0)items.push({g:'节点',ic:flag(s.country_code),t:(s.name||id),sub:id+(s.group?' · '+s.group:''),act:function(){navigate('nodes');setTimeout(function(){openDetail(id)},100)}});
+  });
+  S.cmdItems=items.slice(0,30);S.cmdIndex=0;
+  var html='',lastG='';
+  S.cmdItems.forEach(function(it,i){
+    if(it.g!==lastG){html+='<div class="cmd-group">'+it.g+'</div>';lastG=it.g}
+    html+='<div class="cmd-item'+(i===S.cmdIndex?' sel':'')+'" data-i="'+i+'"><span class="ic">'+it.ic+'</span><span class="t">'+esc(it.t)+'</span>'+(it.sub?'<span class="sub">'+esc(it.sub)+'</span>':'')+'</div>';
+  });
+  $('cmdResults').innerHTML=html||'<div class="cmd-group">无匹配结果</div>';
+}
+function runCmd(i){var it=S.cmdItems[i];if(!it)return;closeCmd();it.act()}
+function cmdMove(d){if(!S.cmdItems.length)return;S.cmdIndex=(S.cmdIndex+d+S.cmdItems.length)%S.cmdItems.length;$$('.cmd-item').forEach(function(el,i){el.classList.toggle('sel',i===S.cmdIndex)});var sel=$('.cmd-item.sel');if(sel)sel.scrollIntoView({block:'nearest'})}
+
+/* ---------- 确认框 ---------- */
+var confirmCb=null;
+function askConfirm(title,text,cb,html,okText){
+  $('confirmTitle').textContent=title;
+  if(html)$('confirmText').innerHTML=text;else $('confirmText').textContent=text;
+  confirmCb=cb;
+  $('confirmOk').textContent=okText||'确定';
+  $('confirmOverlay').classList.add('open');
+}
+function closeConfirm(){
+  $('confirmOverlay').classList.remove('open');confirmCb=null;
+  $('confirmOk').textContent='确定';
+}
+
+
+/* ============================================================
+   系统设置：所有面板由 JS 渲染，按需加载
+   ============================================================ */
+var PANEL_NAMES={overview:'运行概览',nodes:'节点管理',targets:'监控目标',alert:'告警设置',update:'版本更新',install:'接入节点',data:'数据管理',appearance:'外观设置',account:'账号安全',audit:'操作日志'};
+var panelLoaded={};
+function goPanel(p){navigate('settings',p)}
+function renderSettings(){
+  var nav=$('settingsNav');
+  if(!nav.dataset.ready){nav.addEventListener('click',function(e){var b=e.target.closest('button[data-panel]');if(!b)return;switchPanel(b.getAttribute('data-panel'))});nav.dataset.ready='1'}
+  var box=$('settingsPanels');
+  if(box.dataset.ready)return;
+  box.innerHTML=[
+    panelHTML('overview','📊 运行概览','面板与节点整体健康度','<div class="stat-row" id="sysStats"></div><div class="section-title">面板运行环境 <button class="btn btn-xs" onclick="loadSystemInfo()">刷新</button></div><div class="kv" id="sysKv"></div>'),
+    panelHTML('nodes','🖥️ 节点管理','重命名 / 分组 / 静音 / 维护 / 删除','<div class="card"><div class="card-body"><div class="field-row"><div class="field-row-main">游客可见节点页<small>退出登录后是否显示"节点"导航与节点列表；IP 地址始终对游客脱敏，与该开关无关</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="guestNodesToggle" onchange="saveGuestNodes(this.checked)"><span class="track"></span></label></div></div></div></div><div class="hint-box">删除节点后，仍在线的 Agent 会收到停止指令并自动清理自身。</div><div class="table-wrap"><table class="data"><thead><tr><th>节点</th><th>状态</th><th>分组</th><th>标记</th><th style="min-width:340px">操作</th></tr></thead><tbody id="settingsNodeBody"></tbody></table></div>'),
+    panelHTML('alert','🔔 告警设置','规则决定何时报，通道决定报到哪',alertPanelHTML()),
+    panelHTML('update','🔄 版本更新','面板自更新与客户端批量更新',updatePanelHTML()),
+    panelHTML('install','➕ 接入节点','面板地址 / Token / 安装命令',installPanelHTML()),
+    panelHTML('data','🗄️ 数据管理','保留策略 / 导出 / 备份',dataPanelHTML()),
+    panelHTML('appearance','🎨 外观设置','主题背景与卡片样式',appearancePanelHTML()),
+    panelHTML('account','🔐 账号安全','密码 / 用户名 / 登录保护',accountPanelHTML()),
+    panelHTML('audit','📜 操作日志','谁、什么时候、改了什么',auditPanelHTML())
+  ].join('');
+  box.dataset.ready='1';
+  switchPanel(S.panel||'overview',true);
+}
+function panelHTML(id,title,desc,body){return '<div class="settings-panel" id="panel-'+id+'"><div class="page-head" style="margin-bottom:14px"><div><h2 style="margin:0;font-size:15px;font-weight:800">'+title+'</h2><p class="page-desc">'+desc+'</p></div></div>'+body+'</div>'}
+function switchPanel(p,force){
+  S.panel=p;
+  $$('.settings-panel').forEach(function(el){el.classList.toggle('on',el.id==='panel-'+p)});
+  $$('#settingsNav button').forEach(function(b){b.classList.toggle('on',b.getAttribute('data-panel')===p)});
+  if(!force&&location.hash!=='#/settings')history.pushState(null,'','#/settings');
+  loadPanel(p,force);
+}
+function loadPanel(p,force){
+  if(!force&&panelLoaded[p])return;
+  panelLoaded[p]=1;
+  if(p==='overview')loadSystemInfo();
+  if(p==='nodes')renderSettingsNodes();
+  if(p==='alert'){loadAlertRules();loadAlertHistory();loadNotifyHistory()}
+  if(p==='update'){checkUpdate(true);loadUpdateInfo()}
+  if(p==='install')refreshInstallInfo();
+  if(p==='data')loadDataStats();
+  if(p==='appearance')syncAppearance();
+  if(p==='account')loadSecurity();
+  if(p==='audit')loadAudit(1);
+}
+
+/* ---------- 运行概览 ---------- */
+function loadSystemInfo(){
+  fetch('/api/settings/system/info').then(function(r){return r.json()}).then(function(d){
+    $('sysStats').innerHTML=[['节点总数',d.node_total,'var(--brand)','在线 '+(d.node_online||0)],
+      ['待更新',d.node_pending,'var(--warning)','已下发指令'],
+      ['面板运行',fmtDur(d.uptime_sec),'var(--info)','启动于 '+(d.started_at||'').replace('T',' ').slice(0,16)],
+      ['内存占用',fmtBytes(d.mem_alloc),'var(--purple)','GC '+d.num_gc+' · '+d.goroutines+' 协程'],
+      ['数据库',fmtBytes(d.db_size),'var(--success)',(d.history_rows||0).toLocaleString()+' 条历史'],
+      ['告警记录',d.alert_rows,'var(--danger)','保留 '+(d.alert_keep_days||30)+' 天']]
+      .map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div><div class="s">'+x[3]+'</div></div>'}).join('');
+    var kv=[['CPU 型号',esc(d.cpu_model||'—')+' <span class="card-sub">'+(d.cpu_cores||0)+' 核</span>'],['内存容量',fmtBytes(d.mem_total)],['磁盘容量',fmtBytes(d.disk_total)+' <span class="card-sub">'+esc(d.disk_path||'')+'</span>'],
+      ['主机名',esc(d.hostname||'—')],['系统版本',esc(d.os_name||'—')],['内核',esc(d.kernel||'—')],
+      ['版本 / 提交',esc(d.version||'dev')+' / '+esc(d.commit||'—')],['构建时间',esc(d.build_time||'—')],
+      ['Go 版本',esc(d.go_version||'')],['运行平台',esc(d.platform||'')],['数据库路径',esc(d.db_path||'')],
+      ['监控历史',(d.history_rows||0).toLocaleString()+' 条（保留 '+(d.history_keep||24)+'h）'],
+      ['操作日志',(d.audit_rows||0).toLocaleString()+' 条（保留 '+(d.audit_keep_days||90)+'d）'],
+      ['管理员账号',d.admin_count||0],['已删除节点',d.node_denied||0]];
+    $('sysKv').innerHTML=kv.map(function(r){return '<div class="k">'+r[0]+'</div><div class="v">'+r[1]+'</div>'}).join('');
+    if(d.online_window>0){onlineWindowSec=d.online_window;if(S.view==='nodes')renderNodes()}
+  }).catch(function(){});
+}
+
+/* ---------- 节点管理 ---------- */
+function renderSettingsNodes(){
+  var gt=$('guestNodesToggle');if(gt)gt.checked=!!CFG.guestNodes;
+  var ids=Object.keys(S.nodes).sort(function(a,b){return (S.nodes[b].install_time||0)-(S.nodes[a].install_time||0)});
+  $('settingsNodeBody').innerHTML=ids.length?ids.map(function(id){
+    var s=S.nodes[id],on=online(s);
+    return '<tr><td class="name">'+flag(s.country_code)+' '+esc(s.name||id)+'<div class="card-sub" style="font-family:var(--mono);font-size:10px">'+esc(id)+' · '+esc(s.arch||'?')+'</div></td>'+
+      '<td>'+statusBadge(on)+'</td>'+
+      '<td><input class="input" style="width:100px;height:28px" value="'+esc(s.group||'')+'" id="pg-'+esc(id)+'" placeholder="分组"></td>'+
+      '<td>'+(s.maintenance?'<span class="badge warn">维护</span> ':'')+(s.alert_muted?'<span class="badge neutral">静音</span>':'')+'</td>'+
+      '<td><div style="display:flex;gap:5px;flex-wrap:wrap">'+
+        '<button class="btn btn-xs" onclick="toggleMeta(\''+esc(id)+'\',\'maintenance\','+(!s.maintenance)+')" title="维护模式">🔧</button>'+
+        '<button class="btn btn-xs" onclick="toggleMeta(\''+esc(id)+'\',\'alert_muted\','+(!s.alert_muted)+')" title="静音">🔔</button>'+
+        '<button class="btn btn-xs" onclick="saveSettingsNode(\''+esc(id)+'\')">保存</button>'+
+        '<button class="btn btn-xs" onclick="copy(installCmd(\''+esc(id)+'\'))" title="复制安装命令">📋</button>'+
+        '<button class="btn btn-xs btn-danger" onclick="delNode(\''+esc(id)+'\')">删除</button>'+
+      '</div></td></tr>';
+  }).join(''):'<tr><td colspan="5" class="empty">暂无节点</td></tr>';
+}
+function saveSettingsNode(id){
+  var name=prompt('节点名称',S.nodes[id].name||'');if(name===null)return;
+  var g=$('pg-'+id).value;
+  post('/api/settings/update_node',{id:id,name:name,group:g,sort:S.nodes[id].sort_order||0}).then(check).then(function(){toast('已保存','ok');loadStats();panelLoaded.nodes=0;renderSettingsNodes()}).catch(function(e){toast('保存失败','err')});
+}
+function delNode(id){
+  askConfirm('删除节点','删除后，仍在线的 Agent 会收到停止指令并执行自毁。此操作不可撤销。',function(){
+    post('/api/settings/delete',{id:id}).then(check).then(function(){toast('已删除','ok');loadStats();panelLoaded.nodes=0;renderSettingsNodes()}).catch(function(){});
+  });
+}
+
+/* ---------- 监控目标 ---------- */
+// 保存目标配置：后端返回 200 即算成功。
+// 早期这里调用了设置面板里的 renderTargets()，而那个面板已被移除 ——
+// 元素不存在导致 TypeError 被 catch 捕获，明明保存成功却提示「保存失败」。
+function saveTargets(){
+  return postJSON('/api/settings/save_global_targets',S.targets).then(check).then(function(){
+    if(S.view==='targets')loadTargetsFull();
+    return true;
+  });
+}
+
+/* ---------- 告警设置面板 HTML ---------- */
+function alertPanelHTML(){return ''+
+'<div class="section-title">告警规则 <button class="btn btn-xs btn-primary" onclick="saveRules()">保存规则</button></div>'+
+'<div class="card"><div class="card-body">'+
+'<div class="field-row"><div class="field-row-main">启用告警引擎<small>总开关，关闭后不再产生通知与记录</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="rEnabled"><span class="track"></span></label></div></div>'+
+'<div class="field-row"><div class="field-row-main">节点离线告警<small>失联超过判定时长即告警，恢复时推送通知</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="rOffline"><span class="track"></span></label><input class="input" id="rOfflineSec" type="number" min="15"><span class="field-unit">秒</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">重复提醒间隔<small>0 = 仅在状态变化时通知一次</small></div><div class="field-row-ctl"><input class="input" id="rCooldown" type="number" min="0"><span class="field-unit">分钟</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">监控目标不可达告警<small>基于真实探测的连续失败次数，恢复时自动通知</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="rTargetDown"><span class="track"></span></label><input class="input" id="rTargetFails" type="number" min="1" max="20"><span class="field-unit">次</span></div></div>'+
+'</div></div>'+
+'<div class="section-title" style="margin-top:16px">资源阈值 <span class="card-sub">填 0 关闭该项</span></div>'+
+'<div class="card"><div class="card-body">'+
+'<div class="field-row"><div class="field-row-main">CPU 使用率</div><div class="field-row-ctl"><input class="input" id="rCpu" type="number" min="0" max="100"><span class="field-unit">%</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">内存使用率</div><div class="field-row-ctl"><input class="input" id="rMem" type="number" min="0" max="100"><span class="field-unit">%</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">磁盘使用率</div><div class="field-row-ctl"><input class="input" id="rDisk" type="number" min="0" max="100"><span class="field-unit">%</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">系统负载<small>按每核负载比计算，填 0 关闭</small></div><div class="field-row-ctl"><input class="input" id="rLoad" type="number" min="0" max="100" step="0.1"><span class="field-unit">/核</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">告警历史保留</div><div class="field-row-ctl"><input class="input" id="rKeep" type="number" min="1"><span class="field-unit">天</span></div></div>'+
+'</div></div>'+
+'<div class="section-title" style="margin-top:16px">通知通道 <button class="btn btn-xs" onclick="saveChannels()">保存</button> <button class="btn btn-xs btn-success" onclick="testChannel()">发送测试</button></div>'+
+'<div class="card"><div class="card-body">'+
+'<div class="field"><label class="field-label">Telegram Bot Token</label><input class="input" id="chTgToken" placeholder="123456:ABC…"></div>'+
+'<div class="field"><label class="field-label">Telegram Chat ID</label><input class="input" id="chTgChat" placeholder="-100123456789"></div>'+
+'</div></div>'+
+'<div class="card" style="margin-top:10px"><div class="card-body">'+
+'<div class="field"><label class="field-label">Webhook 地址</label><input class="input" id="chWhUrl" placeholder="https://oapi.dingtalk.com/robot/send?…"></div>'+
+'<div class="field"><label class="field-label">Webhook 格式</label><select class="input" id="chWhFmt"><option value="generic">通用</option><option value="dingtalk">钉钉</option><option value="feishu">飞书</option><option value="discord">Discord</option><option value="slack">Slack</option></select><div class="field-hint">各平台 JSON 结构不同：钉钉要 text.content，飞书要 content.text，Slack 只认 text。</div></div>'+
+'</div></div>'+
+'<div class="section-title" style="margin-top:16px">告警历史 <button class="btn btn-xs" onclick="clearAlertHistory()">清理 30 天前</button></div>'+
+'<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>节点</th><th>类型</th><th>级别</th><th>内容</th></tr></thead><tbody id="settingsAlertBody"></tbody></table></div>'+
+'<div class="section-title" style="margin-top:16px">通知投递日志 <span class="card-sub">Telegram / Webhook 的每次发送结果</span> <button class="btn btn-xs" onclick="loadNotifyHistory()">刷新</button> <button class="btn btn-xs" onclick="clearNotifyHistory()">清空</button></div>'+
+'<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>通道</th><th>目标</th><th>状态</th><th>详情 / 内容</th></tr></thead><tbody id="notifyLogBody"><tr><td colspan="5" style="color:var(--muted)">加载中…</td></tr></tbody></table></div>';
+}
+function loadAlertRules(){
+  fetch('/api/settings/alert/rules').then(function(r){return r.json()}).then(function(d){
+    $('rEnabled').checked=!!d.enabled;$('rOffline').checked=!!d.offline;$('rOfflineSec').value=d.offline_sec||30;
+    $('rCooldown').value=d.cooldown_min||0;$('rTargetDown').checked=!!d.target_down;$('rTargetFails').value=d.target_fails||3;$('rCpu').value=d.cpu||0;$('rMem').value=d.mem||0;$('rDisk').value=d.disk||0;$('rLoad').value=d.load||0;$('rKeep').value=d.keep_days||30;
+    $('chTgToken').value=CFG.tgToken;$('chTgChat').value=CFG.tgChat;$('chWhUrl').value=CFG.webhookUrl;$('chWhFmt').value=CFG.webhookFormat||'generic';
+  }).catch(function(){});
+}
+function saveRules(){
+  post('/api/settings/alert/rules',{enabled:$('rEnabled').checked?1:0,offline:$('rOffline').checked?1:0,
+    offline_sec:$('rOfflineSec').value,cooldown_min:$('rCooldown').value,target_down:$('rTargetDown').checked?1:0,target_fails:$('rTargetFails').value,cpu:$('rCpu').value,mem:$('rMem').value,
+    disk:$('rDisk').value,load:$('rLoad').value,keep_days:$('rKeep').value}).then(check).then(function(){toast('规则已保存','ok');panelLoaded.alert=0;loadPanel('alert',true)}).catch(function(e){toast(e.message,'err')});
+}
+function saveChannels(){
+  post('/api/settings/alert',{token:$('chTgToken').value,chat:$('chTgChat').value,webhook:$('chWhUrl').value,format:$('chWhFmt').value}).then(check).then(function(){toast('通道已保存','ok')}).catch(function(e){toast(e.message,'err')});
+}
+function testChannel(){fetch('/api/settings/test_alert',{method:'POST'}).then(check).then(function(){toast('测试消息已发送','ok')}).catch(function(e){toast(e.message,'err')})}
+function loadAlertHistory(){
+  fetch('/api/settings/alert/history?limit=100').then(function(r){return r.json()}).then(function(d){
+    var b=$('settingsAlertBody');if(!b)return;
+    b.innerHTML=(d.items||[]).length?d.items.slice(0,50).map(function(x){
+      return '<tr><td class="mono">'+esc((x.created_at||'').replace('T',' ').slice(0,19))+'</td><td>'+esc(x.node_name||x.agent_id)+'</td><td>'+kindName(x.kind)+'</td><td>'+levelBadge(x.level)+'</td><td>'+esc((x.message||'').replace(/\n/g,' · '))+'</td></tr>';
+    }).join(''):'<tr><td colspan="5" class="empty">暂无告警记录</td></tr>';
+  }).catch(function(){});
+}
+function clearAlertHistory(){askConfirm('清理告警历史','删除 30 天前的告警记录？此操作不可撤销。',function(){post('/api/settings/alert/history/clear',{days:30}).then(check).then(function(r){toast('已清理 '+r.deleted+' 条','ok');loadAlertHistory();loadAlerts(true)}).catch(function(){})})}
+
+/* ---------- 通知投递日志 ---------- */
+function loadNotifyHistory(){
+  fetch('/api/settings/notify/history').then(function(r){return r.json()}).then(function(list){
+    var b=$('notifyLogBody');if(!b)return;
+    var chName={telegram:'Telegram',webhook:'Webhook'};
+    b.innerHTML=(list||[]).length?list.map(function(x){
+      var ok=x.status==='success';
+      var detail=ok?(x.message||'').replace(/\n/g,' · '):(x.detail||'')+(x.message?' · '+x.message.replace(/\n/g,' · '):'');
+      return '<tr><td class="mono">'+esc((x.created_at||'').replace('T',' ').slice(0,19))+'</td><td>'+esc(chName[x.channel]||x.channel)+'</td><td class="mono" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(x.target||'—')+'</td><td>'+(ok?'<span class="badge ok">成功</span>':'<span class="badge err">失败</span>')+'</td><td style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+esc(detail)+'">'+esc(detail||'—')+'</td></tr>';
+    }).join(''):'<tr><td colspan="5" class="empty">暂无投递记录</td></tr>';
+  }).catch(function(){})
+}
+function clearNotifyHistory(){askConfirm('清空投递日志','删除全部通知投递记录？此操作不可撤销。',function(){post('/api/settings/notify/history/clear',{}).then(check).then(function(){toast('已清空','ok');loadNotifyHistory()}).catch(function(){})})}
+
+/* ---------- 游客可见节点开关 ---------- */
+function saveGuestNodes(on){
+  post('/api/settings/guest_nodes',{enabled:on?'1':'0'}).then(check).then(function(){
+    CFG.guestNodes=on;
+    var nb=document.querySelector('.side-link[data-view="nodes"]');
+    var gt=document.getElementById('groupsTitle'),sg=$('sidebarGroups');
+    if(nb)nb.style.display=on?'':'none';
+    if(gt)gt.style.display=on?'':'none';
+    if(sg)sg.style.display=on?'':'none';
+    if(!on&&S.view==='nodes')navigate('dashboard');
+    toast(on?'已开启：退出登录后仍可见节点页':'已关闭：退出登录后仅显示概览与分析','ok');
+  }).catch(function(e){toast(e.message||'保存失败','err');loadPanel('nodes',true)})
+}
+
+/* ---------- 版本更新面板 ---------- */
+function updatePanelHTML(){return ''+
+'<div class="card"><div class="card-body">'+
+'<div class="field-row"><div class="field-row-main">当前面板版本<small>提交 '+esc(CFG.version||'dev')+'</small></div><div class="field-row-ctl"><span class="badge brand">v'+esc(CFG.version||'dev')+'</span><button class="btn btn-xs" onclick="checkUpdate()">检查更新</button><button class="btn btn-xs btn-primary" id="btnUpdateServer" disabled onclick="updateServer()">更新面板</button></div></div>'+
+'<div id="updateMsg" class="field-hint" style="display:none"></div>'+
+'</div></div>'+
+'<div class="section-title" style="margin-top:16px">客户端 (Agent) <span class="card-sub">已缓存 <span id="agentBundle">未同步</span></span></div>'+
+'<div class="toolbar"><button class="btn btn-sm" onclick="syncAgent()">⬇ 同步最新版本</button><button class="btn btn-sm btn-primary" onclick="pushAll()">🚀 全部节点更新</button></div>'+
+'<div id="agentUpdateList"></div>'+
+'<div class="section-title" style="margin-top:16px">更新源 <span class="card-sub">节点收到更新后会以 root 替换自身</span></div>'+
+'<div class="hint-box warn">请只填写完全信任的仓库 —— 换个地址等价于把执行通道交给对方。</div>'+
+'<div class="card"><div class="card-body">'+
+'<div class="field"><label class="field-label">GitHub 仓库 (owner/repo)</label><input class="input" id="upRepo" placeholder="jinhuaitao/Monitor"></div>'+
+'<div class="field"><label class="field-label">下载加速镜像</label><select class="input" id="upProxy"><option value="">直连 github.com</option><option value="https://ghfast.top/">ghfast.top</option><option value="https://gh-proxy.com/">gh-proxy.com</option><option value="https://ghproxy.net/">ghproxy.net</option><option value="https://gh.llkk.cc/">gh.llkk.cc</option></select></div>'+
+'<div class="field"><label class="field-label">更新后重启命令（可选）</label><input class="input" id="upCmd" placeholder="留空自动检测"></div>'+
+'<button class="btn btn-primary btn-sm" onclick="saveUpdateSource()">保存设置</button>'+
+'</div></div>';
+}
+function checkUpdate(silent){
+  fetch('/api/settings/update/check').then(function(r){return r.json()}).then(function(d){
+    var m=$('updateMsg');if(!m)return;
+    if(d.error){m.style.display='block';m.textContent=d.error;return}
+    var has=!!d.has_update;
+    m.style.display='block';m.textContent=has?('发现新版本 v'+d.latest+'（当前 v'+d.current+'）'):('当前已是最新版本 v'+d.current);
+    var b=$('btnUpdateServer');if(b)b.disabled=!has;
+    if(d.notes&&has)m.textContent+='\n'+d.notes;
+  }).catch(function(){});
+}
+function updateServer(){askConfirm('更新面板','面板将下载新版本并自动重启，期间服务短暂中断（约 5-10 秒）。',function(){fetch('/api/settings/update/server',{method:'POST'}).then(function(){toast('更新已开始','ok');setTimeout(function(){location.reload()},12000)})})}
+function syncAgent(){fetch('/api/settings/update/agent_sync',{method:'POST'}).then(check).then(function(){toast('同步已开始','ok');pollUpdate(function(){loadUpdateInfo()})}).catch(function(){})}
+function pushAll(){askConfirm('全部节点更新','节点会自动替换程序并重启，监控将短暂中断。',function(){post('/api/settings/update/agent_push',{id:'all'}).then(check).then(function(r){toast('已下发 '+r.count+' 个节点','ok');loadStats()}).catch(function(){})})}
+function loadUpdateInfo(){
+  fetch('/api/settings/update/info').then(function(r){return r.json()}).then(function(d){
+    var b=$('agentBundle');if(b)b.textContent=d.bundle?('v'+d.bundle+((d.archs||[]).length?' · '+d.archs.join('/'):'')):'未同步';
+    $('upRepo').value=d.repo||'';$('upProxy').value=d.proxy||'';$('upCmd').value=d.cmd||'';
+    var ids=Object.keys(S.nodes);
+    $('agentUpdateList').innerHTML=ids.length?ids.map(function(id){
+      var s=S.nodes[id],v=s.version||'未知';
+      var badge=!d.bundle?'<span class="badge neutral">未同步</span>':s.pending_update?'<span class="badge brand">更新中</span>':v===d.bundle?'<span class="badge ok">最新</span>':'<span class="badge warn">可更新</span>';
+      return '<div class="field-row"><div class="field-row-main"><b>'+esc(s.name||id)+'</b> <span class="card-sub mono">'+esc(v)+' · '+esc(s.arch||'?')+'</span></div><div class="field-row-ctl">'+badge+'<button class="btn btn-xs" onclick="pushNode(\''+esc(id)+'\')">更新</button></div></div>';
+    }).join(''):'<div class="empty"><div class="t">暂无节点</div></div>';
+  }).catch(function(){});
+}
+function pushNode(id){post('/api/settings/update/agent_push',{id:id}).then(check).then(function(){toast('已下发','ok');loadStats()}).catch(function(){})}
+function saveUpdateSource(){post('/api/settings/update/source',{repo:$('upRepo').value.trim(),proxy:$('upProxy').value,cmd:$('upCmd').value.trim()}).then(check).then(function(){toast('更新源已保存','ok')}).catch(function(e){toast(e.message,'err')})}
+function pollUpdate(cb){
+  var n=0,t=setInterval(function(){
+    fetch('/api/settings/update/status').then(function(r){return r.json()}).then(function(d){
+      var m=$('updateMsg');if(m&&d.stage)m.textContent=d.stage+'…';
+      if(d.error||d.done&&!d.busy){clearInterval(t);if(m)m.textContent=d.error||d.message;if(cb)cb()}
+    }).catch(function(){});
+    if(++n>300)clearInterval(t);
+  },1200);
+}
+
+/* ---------- 接入节点面板 ---------- */
+function installPanelHTML(){return ''+
+'<div class="card"><div class="card-body">'+
+'<div class="field"><label class="field-label">面板公网地址（Agent 连接此地址）</label><div class="toolbar" style="margin:0"><input class="input" id="setUrl" style="flex:1" placeholder="http://YOUR_IP:8080"><button class="btn btn-sm" onclick="saveServerUrl()">保存</button></div></div>'+
+'<div class="field"><label class="field-label">通信 Token</label><div class="toolbar" style="margin:0"><input class="input" id="setToken" style="flex:1"><button class="btn btn-sm" onclick="saveToken()">保存并更新</button></div><div class="field-hint">修改 Token 会使所有已安装 Agent 立即掉线。</div></div>'+
+'</div></div>'+
+'<div class="section-title" style="margin-top:16px">创建新节点</div>'+
+'<div class="card"><div class="card-body">'+
+'<div class="field"><label class="field-label">节点名称</label><div class="toolbar" style="margin:0"><input class="input" id="newNodeName" style="flex:1" placeholder="例如 香港-阿里云-01"><button class="btn btn-primary btn-sm" onclick="createNode()">生成并复制命令</button></div></div>'+
+'<div class="field-hint">命令内置 uname -m 探测，自动下载 amd64 / arm64 二进制，适配 Systemd 与 OpenRC。</div>'+
+'<div id="installArchHint" class="field-hint"></div>'+
+'</div></div>';
+}
+function refreshInstallInfo(){
+  $('setUrl').value=CFG.serverUrl||'';$('setToken').value=CFG.token||'';
+  fetch('/api/settings/update/info').then(function(r){return r.json()}).then(function(d){
+    var a=(d.archs||[]);$('installArchHint').innerHTML=a.length?('📦 已缓存客户端: <b>'+a.join(' / ')+'</b>'):'⚠️ 尚未缓存客户端二进制，arm64 节点安装可能失败。请先到「版本更新 → 同步最新版本」。';
+  }).catch(function(){});
+}
+function saveServerUrl(){var u=$('setUrl').value;post('/api/settings/url',{url:u}).then(check).then(function(){CFG.serverUrl=u;toast('面板地址已保存','ok')}).catch(function(){})}
+function saveToken(){var t=$('setToken').value;askConfirm('修改通信 Token','所有已安装的 Agent 将立即断开连接，必须用新 Token 重新配置全部节点。',function(){post('/api/settings/token',{token:t}).then(check).then(function(){CFG.token=t;toast('Token 已更新','ok')}).catch(function(e){toast(e.message,'err')})})}
+function createNode(){
+  var n=$('newNodeName').value.trim();if(!n){toast('请填写节点名称','warn');return}
+  post('/api/settings/create_node',{name:n}).then(check).then(function(r){return r.json()}).then(function(d){
+    if(d.status!=='ok'){toast('创建失败','err');return}
+    copy(d.cmd||installCmd(d.id));$('newNodeName').value='';toast('节点已创建，命令已复制','ok');loadStats();panelLoaded.nodes=0;
+  }).catch(function(){toast('创建失败','err')});
+}
+
+/* ---------- 数据管理面板 ---------- */
+function dataPanelHTML(){return ''+
+'<div class="stat-row" id="dataStats"></div>'+
+'<div class="section-title">保留策略 <button class="btn btn-xs btn-primary" onclick="saveRetention()">保存</button></div>'+
+'<div class="card"><div class="card-body">'+
+'<div class="field-row"><div class="field-row-main">监控历史保留<small>CPU / 内存 / 磁盘 / 延迟采样点</small></div><div class="field-row-ctl"><input class="input" id="keepH" type="number" min="1"><span class="field-unit">小时</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">操作日志保留</div><div class="field-row-ctl"><input class="input" id="keepA" type="number" min="1"><span class="field-unit">天</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">告警历史保留</div><div class="field-row-ctl"><input class="input" id="keepAl" type="number" min="1"><span class="field-unit">天</span></div></div>'+
+'</div></div>'+
+'<div class="section-title" style="margin-top:16px">导出与备份</div>'+
+'<div class="toolbar"><button class="btn btn-sm" onclick="exportD(\'history\',\'csv\')">监控历史 CSV</button><button class="btn btn-sm" onclick="exportD(\'history\',\'json\')">监控历史 JSON</button><button class="btn btn-sm" onclick="exportD(\'audit\',\'csv\')">操作日志 CSV</button><button class="btn btn-sm" onclick="exportD(\'alert\',\'csv\')">告警历史 CSV</button><button class="btn btn-sm btn-primary" onclick="backupDB()">⬇ 数据库备份</button></div>'+
+'<div class="field-hint" id="backupMsg" style="display:none"></div>'+
+'<div class="section-title" style="margin-top:16px;color:var(--danger)">危险操作</div>'+
+'<div class="toolbar"><button class="btn btn-sm" onclick="cleanup(\'expired\')">按策略清理历史</button><button class="btn btn-sm" onclick="cleanup(\'alerts\')">清空告警历史</button><button class="btn btn-sm btn-danger" onclick="cleanup(\'all\')">清空全部监控历史</button></div>';
+}
+function loadDataStats(){
+  fetch('/api/settings/data/stats').then(function(r){return r.json()}).then(function(d){
+    $('dataStats').innerHTML=[['数据库体积',fmtBytes(d.db_size),'var(--brand)',esc(d.db_path||'')],['监控历史',(d.history_rows||0).toLocaleString(),'var(--info)',d.oldest?('最早 '+d.oldest):'暂无数据'],['操作日志',(d.audit_rows||0).toLocaleString(),'var(--purple)','保留 '+(d.audit_keep_days||90)+' 天'],['告警历史',(d.alert_rows||0).toLocaleString(),'var(--danger)','保留 '+(d.alert_keep_days||30)+' 天']].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div><div class="s">'+x[3]+'</div></div>'}).join('');
+    $('keepH').value=d.history_keep||24;$('keepA').value=d.audit_keep_days||90;$('keepAl').value=d.alert_keep_days||30;
+  }).catch(function(){});
+}
+function saveRetention(){post('/api/settings/data/retention',{history_hours:$('keepH').value,audit_days:$('keepA').value,alert_days:$('keepAl').value}).then(check).then(function(){toast('策略已保存','ok')}).catch(function(e){toast(e.message,'err')})}
+function exportD(t,f){window.location.href='/api/settings/data/export?type='+t+'&format='+f;toast('导出已开始','ok')}
+function backupDB(){var m=$('backupMsg');m.style.display='block';m.textContent='正在生成备份并校验…';var f=document.createElement('iframe');f.style.display='none';f.src='/api/settings/data/backup';document.body.appendChild(f);setTimeout(function(){document.body.removeChild(f)},120000);setTimeout(function(){m.textContent='备份文件已开始下载。若未弹出请检查浏览器拦截。'},1500)}
+function cleanup(mode){var n={expired:'按策略清理监控历史',all:'清空全部监控历史',alerts:'清空告警历史'}[mode];askConfirm(n,'确认执行「'+n+'」？此操作不可撤销，建议先备份。',function(){post('/api/settings/data/cleanup',{mode:mode}).then(check).then(function(r){toast('已删除 '+r.deleted+' 条','ok');loadDataStats()}).catch(function(){})})}
+
+/* ---------- 外观设置面板 ---------- */
+function appearancePanelHTML(){return ''+
+'<div class="card"><div class="card-body">'+
+'<div class="field"><label class="field-label">背景模式</label><select class="input" id="apBgType" onchange="toggleBgCustom()"><option value="default">默认（纯色）</option><option value="bing">Bing 每日壁纸</option><option value="custom">自定义图片 URL</option></select></div>'+
+'<div class="field" id="apBgCustom" style="display:none"><label class="field-label">图片链接</label><input class="input" id="apBgUrl" placeholder="https://…"></div>'+
+'</div></div>'+
+'<div class="card" style="margin-top:10px"><div class="card-body">'+
+'<div class="field"><label class="field-label">背景模糊度 · <span id="apBlurV">0</span>px</label><input type="range" id="apBlur" min="0" max="20" style="width:100%" oninput="$(\'apBlurV\').textContent=this.value"></div>'+
+'<div class="field"><label class="field-label">界面透明度 · <span id="apOpV">0.9</span></label><input type="range" id="apOp" min="0.1" max="1" step="0.05" style="width:100%" oninput="$(\'apOpV\').textContent=this.value"></div>'+
+'</div></div>'+
+'<button class="btn btn-primary btn-sm" style="margin-top:12px" onclick="saveAppearance()">保存并应用</button>';
+}
+function syncAppearance(){
+  $('apBgType').value=CFG.bgType;$('apBgUrl').value=CFG.bgUrl;$('apBlur').value=CFG.bgBlur;$('apBlurV').textContent=CFG.bgBlur;
+  $('apOp').value=CFG.opacity;$('apOpV').textContent=CFG.opacity;toggleBgCustom();
+}
+function toggleBgCustom(){$('apBgCustom').style.display=$('apBgType').value==='custom'?'':'none'}
+function saveAppearance(){
+  var t=$('apBgType').value,u=$('apBgUrl').value,b=$('apBlur').value,o=$('apOp').value;
+  post('/api/settings/appearance',{type:t,url:u,blur:b,opacity:o,padding:CFG.padding}).then(check).then(function(){CFG.bgType=t;CFG.bgUrl=u;CFG.bgBlur=+b;CFG.opacity=+o;applyBackground();toast('外观已保存','ok')}).catch(function(){});
+}
+
+/* ---------- 账号安全面板 ---------- */
+function accountPanelHTML(){return ''+
+'<div class="section-title">修改密码</div>'+
+'<div class="card"><div class="card-body">'+
+'<div class="field"><label class="field-label">当前密码</label><input class="input" type="password" id="pwdOld" autocomplete="current-password"></div>'+
+'<div class="field"><label class="field-label">新密码</label><input class="input" type="password" id="pwdNew" autocomplete="new-password" oninput="strength(this.value)"><div style="height:4px;background:var(--surface-3);border-radius:99px;margin-top:6px;overflow:hidden"><i id="pwdBar" style="display:block;height:100%;width:0;transition:.2s"></i></div><div class="field-hint" id="pwdTip">至少 8 位，包含大写/小写/数字/符号中至少两类</div></div>'+
+'<div class="field"><label class="field-label">确认新密码</label><input class="input" type="password" id="pwdConfirm" autocomplete="new-password"></div>'+
+'<button class="btn btn-primary btn-sm" onclick="changePwd()">更新密码</button>'+
+'</div></div>'+
+'<div class="section-title" style="margin-top:16px">管理员账号</div>'+
+'<div class="card"><div class="card-body">'+
+'<div class="field"><label class="field-label">用户名</label><input class="input" id="acctName" value="'+esc(CFG.adminName||'')+'"></div>'+
+'<div class="field"><label class="field-label">当前密码（确认身份）</label><input class="input" type="password" id="acctPwd"></div>'+
+'<button class="btn btn-sm" onclick="changeName()">更新用户名</button>'+
+'</div></div>'+
+'<div class="section-title" style="margin-top:16px">登录保护 <button class="btn btn-xs" onclick="loadSecurity()">刷新</button></div>'+
+'<div class="hint-box" id="secHint"></div>'+
+'<button class="btn btn-sm" style="margin-bottom:12px" onclick="unlockAll()">解除全部登录锁定</button>'+
+'<div class="table-wrap"><table class="data"><thead><tr><th>来源 IP</th><th>失败次数</th><th>状态</th><th>首次失败</th><th></th></tr></thead><tbody id="secBody"></tbody></table></div>';
+}
+function strength(v){var s=0;if(v.length>=8)s++;if(v.length>=12)s++;if(/[a-z]/.test(v)&&/[A-Z]/.test(v))s++;if(/\d/.test(v))s++;if(/[^A-Za-z0-9]/.test(v))s++;var c=['var(--danger)','var(--warning)','var(--info)','var(--success)','var(--success)'],l=['太短','偏弱','一般','较强','很强'];$('pwdBar').style.width=Math.min(100,s*20)+'%';$('pwdBar').style.background=c[Math.max(0,s-1)];$('pwdTip').textContent=v?'强度：'+l[Math.max(0,s-1)]:'至少 8 位，包含大写/小写/数字/符号中至少两类'}
+function changePwd(){
+  var o=$('pwdOld').value,n=$('pwdNew').value,c=$('pwdConfirm').value;
+  if(!o||!n){toast('请填写完整','warn');return}if(n!==c){toast('两次输入不一致','warn');return}
+  post('/api/settings/account/password',{old:o,new:n,confirm:c}).then(check).then(function(){toast('密码已更新，请重新登录','ok');setTimeout(function(){location.href='/login'},1200)}).catch(function(e){toast(e.message,'err')});
+}
+function changeName(){var u=$('acctName').value.trim(),p=$('acctPwd').value;if(!u||!p){toast('请填写用户名与当前密码','warn');return}post('/api/settings/account/username',{username:u,password:p}).then(check).then(function(){CFG.adminName=u;toast('用户名已更新','ok')}).catch(function(e){toast(e.message,'err')})}
+function loadSecurity(){
+  fetch('/api/settings/account/security').then(function(r){return r.json()}).then(function(d){
+    $('secHint').innerHTML='同一来源连续失败 <b>'+d.max_fails+' 次</b>后锁定 <b>'+d.lock_minutes+' 分钟</b>，计数在 <b>'+d.window_minutes+' 分钟</b>内有效。按真实 TCP 来源计数，不采信 X-Forwarded-For；不按用户名锁定（避免被用作 DoS）。密码哈希 bcrypt cost '+d.bcrypt_cost+'。';
+    $('secBody').innerHTML=(d.entries||[]).length?d.entries.map(function(e){
+      return '<tr><td class="mono">'+esc(e.ip)+'</td><td>'+e.fails+'</td><td>'+(e.locked?'<span class="badge err">锁定 '+e.left_sec+'s</span>':'<span class="badge warn">计数中</span>')+'</td><td class="mono">'+esc(e.first_at)+'</td><td><button class="btn btn-xs" onclick="unlock(\''+esc(e.ip)+'\')">解除</button></td></tr>';
+    }).join(''):'<tr><td colspan="5" class="empty">没有失败记录</td></tr>';
+  }).catch(function(){});
+}
+function unlock(ip){post('/api/settings/account/unlock',{ip:ip}).then(check).then(function(){toast('已解除','ok');loadSecurity()}).catch(function(){})}
+function unlockAll(){askConfirm('解除全部锁定','清空全部登录失败计数与锁定？',function(){post('/api/settings/account/unlock',{ip:''}).then(check).then(function(){toast('已解除','ok');loadSecurity()}).catch(function(){})})}
+
+/* ---------- 操作日志面板 ---------- */
+function auditPanelHTML(){return ''+
+'<div class="toolbar"><input class="input" id="auditQ" style="flex:1;min-width:160px" placeholder="搜索操作者 / 对象 / 详情 / IP…" onkeydown="if(event.key===\'Enter\')loadAudit(1)"><select class="select select-sm" id="auditAction"><option value="all">全部动作</option></select><button class="btn btn-sm btn-primary" onclick="loadAudit(1)">查询</button><button class="btn btn-sm" onclick="clearAudit()">清理</button></div>'+
+'<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>操作者</th><th>来源 IP</th><th>动作</th><th>详情</th></tr></thead><tbody id="auditBody"></tbody></table></div>'+
+'<div class="toolbar" style="margin-top:12px"><span class="card-sub" id="auditInfo">—</span><span style="flex:1"></span><button class="btn btn-xs" id="auditPrev">上一页</button><button class="btn btn-xs" id="auditNext">下一页</button></div>';
+}
+var auditPage=1;
+function loadAudit(page){
+  if(page<1)page=1;auditPage=page;
+  var q=$('auditQ').value.trim(),a=$('auditAction').value;
+  fetch('/api/settings/audit?page='+page+'&size=30&q='+encodeURIComponent(q)+'&action='+encodeURIComponent(a)).then(function(r){return r.json()}).then(function(d){
+    $('auditBody').innerHTML=(d.items||[]).length?d.items.map(function(x){
+      return '<tr><td class="mono">'+esc((x.created_at||'').replace('T',' ').slice(0,19))+'</td><td>'+esc(x.username||'—')+'</td><td class="mono">'+esc(x.ip||'—')+'</td><td><span class="badge neutral">'+esc(auditName(x.action))+'</span></td><td>'+esc(x.detail||x.target||'')+(x.success?'':' <span class="badge err">失败</span>')+'</td></tr>';
+    }).join(''):'<tr><td colspan="5" class="empty">没有匹配的记录</td></tr>';
+    var pages=Math.max(1,Math.ceil((d.total||0)/30));
+    $('auditInfo').textContent='共 '+(d.total||0)+' 条 · 第 '+page+' / '+pages+' 页';
+    $('auditPrev').disabled=page<=1;$('auditNext').disabled=page>=pages;
+    var sel=$('auditAction'),cur=sel.value;
+    sel.innerHTML='<option value="all">全部动作</option>'+(d.actions||[]).map(function(x){return '<option value="'+esc(x)+'">'+esc(auditName(x))+'</option>'}).join('');sel.value=cur||'all';
+    $('auditPrev').onclick=function(){loadAudit(page-1)};$('auditNext').onclick=function(){loadAudit(page+1)};
+  }).catch(function(){});
+}
+function auditName(a){var m={login:'登录',login_blocked:'登录限流',logout:'退出',setup:'初始化',password_change:'修改密码',username_change:'修改用户名',node_create:'新建节点',node_update:'更新节点',node_delete:'删除节点',node_batch:'批量操作',node_meta:'节点标记',token_change:'修改 Token',update_source:'修改更新源',agent_push:'下发更新',data_cleanup:'清理数据',db_backup:'备份数据库',audit_clear:'清理日志'};return m[a]||a||'—'}
+function clearAudit(){askConfirm('清理操作日志','删除 90 天前的操作日志？',function(){post('/api/settings/audit/clear',{days:90}).then(check).then(function(r){toast('已清理 '+r.deleted+' 条','ok');loadAudit(1)}).catch(function(){})})}
+
+/* ---------- 批量操作 ---------- */
+function updateBulkSelection(){
+  $$('.t-check').forEach(function(cb){cb.onchange=function(){var id=cb.getAttribute('data-id');if(cb.checked)S.selected.add(id);else S.selected.delete(id);updateBulkBar()}});
+  var all=$('bulkSelectAll');if(all)all.onchange=function(){var ids=sortedIds();ids.forEach(function(id){if(all.checked)S.selected.add(id);else S.selected.delete(id)});renderNodes()};
+}
+function runBulk(){
+  var a=$('bulkAction').value;if(!a){toast('请选择操作','warn');return}
+  var ids=Array.from(S.selected);if(!ids.length){toast('请先勾选节点','warn');return}
+  var val=($('bulkValue').value||'').trim();
+  if(a==='group'&&!val){toast('请填写分组名称','warn');return}
+  var go=function(){postJSON('/api/settings/nodes/batch',{action:a,ids:ids,value:val}).then(check).then(function(r){toast('已执行，影响 '+r.count+' 个节点','ok');S.selected.clear();loadStats();panelLoaded.nodes=0;renderNodes();renderSettingsNodes()}).catch(function(){toast('执行失败','err')})};
+  if(a==='delete')askConfirm('删除节点','确认删除选中的 '+ids.length+' 个节点？仍在线者会收到停止指令。',go);
+  else if(a==='update')askConfirm('下发更新','向 '+ids.length+' 个节点下发更新指令？节点会自动重启。',go);
+  else go();
+}
+
+/* ============================================================
+   初始化
+   ============================================================ */
+(function init(){
+  // 主题：服务端配置 > 本地存储 > 系统偏好
+  var t=CFG.theme||localStorage.getItem('hm_theme')||(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+  applyTheme(t);
+  // 侧边栏导航
+  $('sidebar').addEventListener('click',function(e){
+    var b=e.target.closest('.side-link[data-view]');if(!b)return;
+    navigate(b.getAttribute('data-view'));
+  });
+  // 分组树
+  $('sidebarGroups').addEventListener('click',function(e){
+    var it=e.target.closest('.side-tree-item');if(!it)return;
+    S.group=it.getAttribute('data-group')||'';refreshGroupTree();loadStats().then(function(){if(S.view==='nodes')renderNodes()});
+  });
+  // 顶栏
+  $('menuBtn').onclick=function(){
+    if(window.innerWidth<900)$('sidebar').classList.toggle('mobile-open');
+    else $('sidebar').classList.toggle('collapsed');
+  };
+  $('themeBtn').onclick=toggleTheme;
+  $('refreshBtn').onclick=function(){loadStats();loadOverview();if(S.view==='alerts')loadAlerts(true);if(S.view==='events')loadEvents(true);toast('已刷新','ok')};
+  $('topSearch').onclick=openCmd;
+  // 通用 data-goto / data-panel
+  document.addEventListener('click',function(e){
+    var g=e.target.closest('[data-goto]');if(g){navigate(g.getAttribute('data-goto'),g.getAttribute('data-panel'));return}
+  });
+  // 节点筛选
+  $('nodeSearch').addEventListener('input',function(){S.search=this.value;renderNodes()});
+  $('nodeStatusFilter').addEventListener('click',function(e){var b=e.target.closest('button[data-f]');if(!b)return;S.status=b.getAttribute('data-f');$$('#nodeStatusFilter button').forEach(function(x){x.classList.toggle('on',x===b)});renderNodes()});
+  $('nodeGroupFilter').addEventListener('change',function(){S.group=this.value;refreshGroupTree();renderNodes()});
+  $('nodeSort').addEventListener('change',function(){S.sort=this.value;renderNodes()});
+  $('nodeViewMode').addEventListener('click',function(e){var b=e.target.closest('button[data-m]');if(!b)return;S.viewMode=b.getAttribute('data-m');$$('#nodeViewMode button').forEach(function(x){x.classList.toggle('on',x===b)});renderNodes()});
+  // 节点容器交互
+  $('nodeContainer').addEventListener('change',function(e){
+    if(e.target.classList.contains('t-check')){var id=e.target.getAttribute('data-id');if(e.target.checked)S.selected.add(id);else S.selected.delete(id);updateBulkBar()}
+  });
+  $('bulkAction').addEventListener('change',function(){$('bulkValue').style.display=this.value==='group'?'':'none'});
+  $('bulkRun').onclick=runBulk;
+  // 告警
+  $('alertKindFilter').addEventListener('change',renderAlertsView);
+  var ack=$('ackAllBtn');if(ack)ack.onclick=function(){askConfirm('确认全部告警','清除所有节点的告警状态？故障仍存在时会在下一轮重新告警。',function(){postJSON('/api/settings/alerts/ack-bulk',{all:true}).then(check).then(function(r){toast('已确认 '+r.count+' 条','ok');loadAlerts(true)}).catch(function(){})})};
+  // 事件 / 诊断
+  $('eventsRefresh').onclick=function(){loadEvents(true);toast('已刷新','ok')};
+  $('diagRefresh').onclick=function(){loadDiag(true)};
+  $('slaRefresh').onclick=function(){loadSLA()};
+  $('targetSearch').addEventListener('input',function(){targetState.search=this.value;renderTargetsTable()});
+  $('targetGroup').addEventListener('change',function(){targetState.group=this.value;renderTargetsTable()});
+  $('targetFilter').addEventListener('click',function(e){var b=e.target.closest('button[data-f]');if(!b)return;targetState.filter=b.getAttribute('data-f');$$('#targetFilter button').forEach(function(x){x.classList.toggle('on',x===b)});renderTargetsTable()});
+  $('targetRange').addEventListener('click',function(e){var b=e.target.closest('button[data-h]');if(!b)return;targetState.hours=+b.getAttribute('data-h');$$('#targetRange button').forEach(function(x){x.classList.toggle('on',x===b)});loadTargetHistory()});
+  $('targetExport').onclick=exportTargets;$('targetImportBtn').onclick=importTargets;
+  $('rangeSelect').addEventListener('change',function(){if(S.view==='dashboard')renderCharts();if(S.view==='analytics')loadOverviewHistory()});
+  // 分析
+  $('analyticsNode').addEventListener('change',renderAnalytics);
+  // 命令面板
+  $('cmdInput').addEventListener('input',function(){renderCmd(this.value)});
+  $('cmdInput').addEventListener('keydown',function(e){
+    if(e.key==='ArrowDown'){e.preventDefault();cmdMove(1)}else if(e.key==='ArrowUp'){e.preventDefault();cmdMove(-1)}
+    else if(e.key==='Enter'){e.preventDefault();runCmd(S.cmdIndex)}
+  });
+  $('cmdOverlay').addEventListener('click',function(e){if(e.target===this)closeCmd()});
+  $('cmdResults').addEventListener('click',function(e){var it=e.target.closest('.cmd-item');if(it)runCmd(+it.getAttribute('data-i'))});
+  // 确认框按钮
+  $('confirmOk').onclick=function(){var cb=confirmCb;if(cb&&cb()===false)return;closeConfirm()};
+  // 全局键盘
+  document.addEventListener('keydown',function(e){
+    if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openCmd();return}
+    if(e.key==='Escape'){closeCmd();closeDetail();closeConfirm();if(window.innerWidth<900)$('sidebar').classList.remove('mobile-open')}
+  });
+  // history 路由
+  window.addEventListener('popstate',function(){var v=(location.hash||'#/dashboard').replace('#/','');navigate(v)});
+  // 访客导航白名单：未登录用户只显示 概览 / 节点 / 分析。
+  // "节点"额外受设置里的"游客可见节点页"开关控制；数据层 IP/MAC 脱敏
+  // 由后端 /api/stats 保证，与这里的界面隐藏相互独立。
+  if(!CFG.isAdmin){
+    $$('.side-link[data-view]').forEach(function(b){
+      var v=b.getAttribute('data-view');
+      if(v!=='dashboard'&&v!=='analytics'&&(v!=='nodes'||!CFG.guestNodes))b.style.display='none';
+    });
+    var ot=document.getElementById('opsTitle');if(ot)ot.style.display='none';
+    var st=document.getElementById('sysTitle');if(st)st.style.display='none';
+    if(!CFG.guestNodes){
+      var gt=document.getElementById('groupsTitle');if(gt)gt.style.display='none';
+      var sg=$('sidebarGroups');if(sg)sg.style.display='none';
+    }
+  }
+  // 启动
+  var initial=(location.hash||'#/dashboard').replace('#/','');navigate(initial);
+  loadAll();
+  setInterval(function(){loadStats();loadOverview();if(S.view==='analytics')renderAnalytics()},5000);
+  setInterval(function(){if(S.view==='alerts')loadAlerts()},30000);
+  setInterval(function(){if(S.view==='events')loadEvents()},60000);
+  // PWA
+  if('serviceWorker' in navigator&&(location.protocol==='https:'||['localhost','127.0.0.1'].indexOf(location.hostname)>=0)){
+    window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(){})});
+  }
+})();
+

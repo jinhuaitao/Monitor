@@ -44,7 +44,6 @@ func consecutiveFails(agentID, target string) int {
 	return targetConsecutiveFails.m[pingKey(agentID, target)]
 }
 
-
 func shouldRecordPing(agentID, target string) bool {
 	k := pingKey(agentID, target)
 	pingSampleAt.Lock()
@@ -237,7 +236,7 @@ func registerTargetAuthRoutes(auth *gin.RouterGroup) {
 			target, "ping", "ping_fail", since).Limit(200000).Find(&rows)
 
 		type acc struct {
-			delays []float64
+			delays   []float64
 			ok, fail int
 		}
 		buckets := make(map[int64]*acc)

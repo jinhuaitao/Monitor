@@ -24,18 +24,18 @@ import (
 )
 
 type MaintenanceWindow struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	Name      string    `json:"name"`
-	AgentID   string    `json:"agent_id"` // 空 = 全部节点
-	Kind      string    `json:"kind"`     // once / daily / weekly
+	ID        uint       `gorm:"primaryKey" json:"id"`
+	Name      string     `json:"name"`
+	AgentID   string     `json:"agent_id"` // 空 = 全部节点
+	Kind      string     `json:"kind"`     // once / daily / weekly
 	StartAt   *time.Time `json:"start_at"`
 	EndAt     *time.Time `json:"end_at"`
-	Weekdays  string    `json:"weekdays"`  // "0,1,2,3,4,5,6"，0=周日
-	TimeStart string    `json:"time_start"` // "02:00"
-	TimeEnd   string    `json:"time_end"`   // "04:00"
-	Enabled   bool      `json:"enabled"`
-	Reason    string    `json:"reason"`
-	CreatedAt time.Time `json:"created_at"`
+	Weekdays  string     `json:"weekdays"`   // "0,1,2,3,4,5,6"，0=周日
+	TimeStart string     `json:"time_start"` // "02:00"
+	TimeEnd   string     `json:"time_end"`   // "04:00"
+	Enabled   bool       `json:"enabled"`
+	Reason    string     `json:"reason"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 var maintCache struct {

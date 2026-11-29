@@ -32,11 +32,29 @@ Hub Monitor 是一款基于 Go + Gin + GORM 开发的轻量级、高性能服务
 
 ## 🏗️ 代码结构
 
+按"一个文件一个职责"组织，入口极薄、领域分模块：
+
+**入口与基础设施**
+
 | 文件 | 职责 |
 | --- | --- |
-| `main.go` | 主程序、路由、鉴权、密码学、Agent 上报循环与机器信息采集 |
-| `alert.go` | 告警规则引擎、状态机、通知通道 |
+| `main.go` | 仅入口：命令行解析与运行模式分发（server / agent / install / version） |
+| `models.go` | 全部数据模型：Node / SystemStatus / MonitorHistory / PingTargetConfig（含老配置向后兼容解析） |
+| `config.go` | 全局配置：内存态配置、数据库持久化、会话密钥、Token 校验 |
+| `routes.go` | 服务端路由装配（runServer）：Agent 协议、下载分发、公开页面 |
+| `dashboard.go` | 控制台页面渲染（Go 模板 + CFG 配置注入） |
+| `auth.go` | 鉴权中间件、密码哈希（bcrypt）、登录会话校验 |
+| `ui.go` | `go:embed` 声明：HTML/CSS/JS 编译期嵌入二进制 |
+| `install.go` | Agent 安装：Systemd / OpenRC、0600 凭据文件、安装命令模板 |
+
+**领域模块**
+
+| 文件 | 职责 |
+| --- | --- |
+| `alert.go` | 告警规则引擎、状态机、通知通道与投递日志 |
+| `notify.go` | 通知投递日志（NotificationLog）落库与查询 |
 | `admin.go` | 审计、登录限流、账号安全、系统信息、数据管理、后台维护 |
+| `agent_runner.go` | Agent 端运行时：上报循环、优雅退出、机器信息采集、execPing |
 | `update.go` | 版本检查、面板自更新、客户端批量更新 |
 | `api_extra.go` | 首页聚合指标 |
 | `analytics.go` | 历史聚合、SLA 统计、在线状态采样 |
@@ -45,13 +63,20 @@ Hub Monitor 是一款基于 Go + Gin + GORM 开发的轻量级、高性能服务
 | `targets.go` | 目标可用性聚合、失败采样去重写库、分位数、连通性测试 |
 | `probe.go` | 探测原语（ICMP/TCP/HTTP/HTTPS），面板与 Agent 共用 |
 | `silence.go` | 告警静默规则 |
-| `probe.go` | 探测原语（ICMP/TCP/HTTP/HTTPS） |
 | `diagnostics.go` | 系统健康自检 |
 | `pwa.go` | PWA manifest / Service Worker / 运行时图标 |
-| `ui.go` | `go:embed` 加载 `assets/` 下的模板 |
-| `assets/` | dashboard.html / login.html（独立可编辑的 HTML/CSS/JS） |
+| `core_test.go` | 单元测试（23 个） |
 
-> UI 资源已拆分为独立文件，但通过 `go:embed` 在编译期嵌入二进制 —— **部署方式完全不变**，仍是单文件。
+**前端（`assets/web/`，HTML/CSS/JS 三分离）**
+
+| 文件 | 职责 |
+| --- | --- |
+| `index.html` | 页面结构 + Go 模板变量 + CFG 配置注入（内联） |
+| `app.css` | 全部样式 |
+| `app.js` | 全部交互逻辑（读取 `window.CFG`） |
+| `login.html` | 登录页（体量小，保持内联） |
+
+> 前端已按职责拆分为独立文件，通过 `go:embed` 在编译期嵌入二进制 —— **部署方式完全不变**，仍是单文件；静态资源经 `/assets/app.js`、`/assets/app.css` 下发并带缓存头。
 
 ## 🚀 快速部署
 

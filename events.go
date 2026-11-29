@@ -18,7 +18,7 @@ import (
 
 type timelineEvent struct {
 	ID        string `json:"id"`
-	Kind      string `json:"kind"` // alert / audit / node
+	Kind      string `json:"kind"`  // alert / audit / node
 	Level     string `json:"level"` // critical / warning / info / success
 	Title     string `json:"title"`
 	Detail    string `json:"detail"`
@@ -211,7 +211,9 @@ func parseIntSafe(s string) (int, error) {
 }
 
 type numErr struct{}
+
 func (numErr) Error() string { return "invalid number" }
+
 var errInvalidNumber error = numErr{}
 
 func itoa(n int) string {
