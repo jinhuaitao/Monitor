@@ -37,8 +37,8 @@ import (
 	"github.com/shirou/gopsutil/v3/host"
 	"github.com/shirou/gopsutil/v3/load"
 	"github.com/shirou/gopsutil/v3/mem"
-	"github.com/shirou/gopsutil/v3/process"
 	gonet "github.com/shirou/gopsutil/v3/net"
+	"github.com/shirou/gopsutil/v3/process"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -47,14 +47,14 @@ import (
 // ================= 全局配置 =================
 
 type PingTargetConfig struct {
-	Target  string `json:"target"`
-	Alias   string `json:"alias"`
-	Enabled bool   `json:"enabled"` // 默认 true，老配置反序列化时自动补齐
-	Type    string `json:"type"`    // icmp / tcp / http / https
-	Group   string `json:"group"`   // 目标分组，便于归类
-	Timeout int    `json:"timeout"` // 单次探测超时（秒），默认 2
-	Expect  int    `json:"expect"`  // HTTP 期望状态码（0 = 接受任意 2xx/3xx）
-	Insecure bool  `json:"insecure"` // HTTP(S) 是否跳过 TLS 证书校验
+	Target   string `json:"target"`
+	Alias    string `json:"alias"`
+	Enabled  bool   `json:"enabled"`  // 默认 true，老配置反序列化时自动补齐
+	Type     string `json:"type"`     // icmp / tcp / http / https
+	Group    string `json:"group"`    // 目标分组，便于归类
+	Timeout  int    `json:"timeout"`  // 单次探测超时（秒），默认 2
+	Expect   int    `json:"expect"`   // HTTP 期望状态码（0 = 接受任意 2xx/3xx）
+	Insecure bool   `json:"insecure"` // HTTP(S) 是否跳过 TLS 证书校验
 }
 
 // UnmarshalJSON 兼容老配置：早期只有 target / alias 两个字段，
@@ -62,10 +62,10 @@ type PingTargetConfig struct {
 // 用指针字段检测「字段是否真的出现过」，缺失时填默认值。
 func (p *PingTargetConfig) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Target  string `json:"target"`
-		Alias   string `json:"alias"`
-		Enabled *bool  `json:"enabled"`
-		Type    string `json:"type"`
+		Target   string `json:"target"`
+		Alias    string `json:"alias"`
+		Enabled  *bool  `json:"enabled"`
+		Type     string `json:"type"`
 		Group    string `json:"group"`
 		Timeout  *int   `json:"timeout"`
 		Expect   int    `json:"expect"`
@@ -148,6 +148,16 @@ var (
 		AgentBundleVersion string // 面板已缓存的客户端版本
 		HeartbeatSec       int    // Agent 心跳间隔（秒）
 		PingSec            int    // Agent 探测间隔（秒）
+		// === 邮件通知（详见 notify.go）===
+		SMTPHost    string // SMTP 服务器地址
+		SMTPPort    int    // 465 走隐式 TLS，其余走 STARTTLS
+		SMTPUser    string // 认证用户名
+		SMTPPass    string // 授权码（配置接口不回传）
+		SMTPFrom    string // 发件人（留空取 SMTPUser）
+		SMTPTo      string // 收件人
+		MailEnabled bool   // 邮件通知开关（与 host/to 一起决定通道是否生效）
+		// === 访客可见性 ===
+		GuestNodes bool // 游客（未登录）是否可见"节点"导航与列表；IP 始终脱敏
 		// === 告警规则（详见 alert.go）===
 		AlertEnabled     bool
 		AlertOffline     bool
@@ -156,8 +166,8 @@ var (
 		AlertCPU         float64
 		AlertMem         float64
 		AlertDisk        float64
-		AlertTargetDown  bool // 目标连续失败告警
-		AlertTargetFails int  // 连续失败次数阈值
+		AlertTargetDown  bool    // 目标连续失败告警
+		AlertTargetFails int     // 连续失败次数阈值
 		AlertLoad        float64 // 负载阈值（每核负载比，0=关闭）
 		AlertKeepDays    int
 		// === 数据保留 ===
@@ -449,7 +459,7 @@ func runServer(port string) {
 		panic(err)
 	}
 
-	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{}, &NodeStatusSample{}, &MaintenanceWindow{}, &AlertSilence{})
+	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{}, &NodeStatusSample{}, &MaintenanceWindow{}, &AlertSilence{}, &NotificationLog{})
 	loadGlobalConfig()
 	go monitorAlerts()
 	go cleanupMaintenance()
@@ -820,10 +830,10 @@ func runServer(port string) {
 				statusCache[s.AgentID] = s
 				cacheMutex.Unlock()
 				globalConfig.RLock()
-			hbSec, pingSec := globalConfig.HeartbeatSec, globalConfig.PingSec
-			globalConfig.RUnlock()
-			c.JSON(200, AgentResponse{Status: "ok", PingTargets: targets, Update: upd,
-				HeartbeatSec: hbSec, PingSec: pingSec})
+				hbSec, pingSec := globalConfig.HeartbeatSec, globalConfig.PingSec
+				globalConfig.RUnlock()
+				c.JSON(200, AgentResponse{Status: "ok", PingTargets: targets, Update: upd,
+					HeartbeatSec: hbSec, PingSec: pingSec})
 			} else {
 				// 静默吞掉解析错误会返回 200 空响应，Agent 侧的故障从此无从排查
 				c.AbortWithStatus(400)
@@ -1013,6 +1023,8 @@ func runServer(port string) {
 			registerSilenceRoutes(auth)
 			registerTargetAuthRoutes(auth)
 			registerTargetProbeRoutes(auth)
+			// 通知子系统：SMTP 配置 / 测试邮件 / 投递日志（详见 notify.go）
+			registerNotifyRoutes(auth)
 
 			auth.POST("/settings/create_node", func(c *gin.Context) {
 				name := c.PostForm("name")
@@ -1101,6 +1113,21 @@ func runServer(port string) {
 					return
 				}
 				audit(c, "alert_test", "", "发送测试告警", true)
+				c.Status(200)
+			})
+			// 访客可见性开关：退出登录后是否显示"节点"导航与列表。
+			// IP 脱敏与该开关独立 —— 即使开着，游客也拿不到真实 IP。
+			auth.POST("/settings/guest_nodes", func(c *gin.Context) {
+				en := c.PostForm("enabled") == "1"
+				saveConfig("guest_nodes", boolStr(en))
+				globalConfig.Lock()
+				globalConfig.GuestNodes = en
+				globalConfig.Unlock()
+				detail := "开启游客可见节点页（IP 脱敏不变）"
+				if !en {
+					detail = "关闭游客可见节点页（退出登录后仅显示概览与分析）"
+				}
+				audit(c, "guest_nodes", "", detail, true)
 				c.Status(200)
 			})
 			auth.POST("/settings/update_node", func(c *gin.Context) {
@@ -1405,10 +1432,11 @@ func tokenEqual(a, b string) bool {
 // 必须持久化：密钥一换，所有已登录会话立即失效，
 // 而面板自更新本来就是「替换二进制 + 重启」，管理员不该每次更新都被踢下线。
 // loadOrCreateSessionKey 取 Cookie 签名密钥，优先级：
-//   ① SESSION_KEY 环境变量（容器编排注入，需在下方校验长度）
-//   ② SESSION_KEY_FILE 指向的文件（Docker/K8s secret 挂载）
-//   ③ 数据库中的持久化值
-//   ④ 首次运行随机生成并落库
+//
+//	① SESSION_KEY 环境变量（容器编排注入，需在下方校验长度）
+//	② SESSION_KEY_FILE 指向的文件（Docker/K8s secret 挂载）
+//	③ 数据库中的持久化值
+//	④ 首次运行随机生成并落库
 //
 // 会话密钥一旦变化，全部已登录 Cookie 立即失效 —— 这正是「重启后被迫重新登录」
 // 的根因。因此除了落库，还提供环境变量/文件两条外部注入路径：
@@ -1486,6 +1514,8 @@ func loadGlobalConfig() {
 	globalConfig.AlertTargetFails = 3
 	globalConfig.AlertLoad = 0
 	globalConfig.AlertKeepDays = 30
+	// 游客默认可见节点页（IP 已在 /api/stats 脱敏）；可在设置中关闭
+	globalConfig.GuestNodes = true
 	globalConfig.HistoryKeepHours = 24
 	globalConfig.AuditKeepDays = 90
 	globalConfig.HeartbeatSec = 5
@@ -1567,6 +1597,24 @@ func loadGlobalConfig() {
 			globalConfig.HistoryKeepHours, _ = strconv.Atoi(c.Value)
 		case "audit_keep_days":
 			globalConfig.AuditKeepDays, _ = strconv.Atoi(c.Value)
+		// === 邮件通知（详见 notify.go）===
+		case "smtp_host":
+			globalConfig.SMTPHost = c.Value
+		case "smtp_port":
+			globalConfig.SMTPPort, _ = strconv.Atoi(c.Value)
+		case "smtp_user":
+			globalConfig.SMTPUser = c.Value
+		case "smtp_pass":
+			globalConfig.SMTPPass = c.Value
+		case "smtp_from":
+			globalConfig.SMTPFrom = c.Value
+		case "smtp_to":
+			globalConfig.SMTPTo = c.Value
+		case "mail_enabled":
+			globalConfig.MailEnabled = c.Value == "1"
+		// === 访客可见性 ===
+		case "guest_nodes":
+			globalConfig.GuestNodes = c.Value == "1"
 		// === 会话版本 ===
 		case "session_epoch":
 			globalConfig.SessionEpoch = c.Value
@@ -1647,6 +1695,8 @@ func dashboardHandler(c *gin.Context) {
 	proxy := globalConfig.UpdateProxy
 	rCmd := globalConfig.RestartCmd
 	bundle := globalConfig.AgentBundleVersion
+	// 游客可见性：节点页开关对所有角色生效（前端据此显示/隐藏导航）
+	guestNodes := globalConfig.GuestNodes
 	globalConfig.RUnlock()
 
 	if !isAdmin {
@@ -1680,6 +1730,8 @@ func dashboardHandler(c *gin.Context) {
 		// === 版本更新 ===
 		"Version": displayVersion(), "UpdateRepo": repo, "UpdateProxy": proxy,
 		"RestartCmd": rCmd, "AgentBundleVersion": bundle,
+		// === 访客可见性 ===
+		"GuestNodes": guestNodes,
 	})
 }
 
@@ -2070,12 +2122,12 @@ func runAgent(server, token, id string) {
 			CPUModel:    cpuModel,       // [新增] CPU 型号，供面板展示硬件规格
 			MemTotal:    memTotal,       // [新增] 物理内存总量
 			DiskTotal:   diskTotal,      // [新增] 根分区总容量
-			Hostname: hostName, Kernel: kernel, OSRelease: osRelease, BootTime: bootTime,
+			Hostname:    hostName, Kernel: kernel, OSRelease: osRelease, BootTime: bootTime,
 			Timezone: timezone, CPUCores: cpuCores,
 			Load1: latestMachine.load1, Load5: latestMachine.load5, Load15: latestMachine.load15,
 			ProcessCount: latestMachine.processCount,
-			Partitions: latestMachine.partitions, Interfaces: latestMachine.interfaces,
-			TCPStats: latestMachine.tcpStats,
+			Partitions:   latestMachine.partitions, Interfaces: latestMachine.interfaces,
+			TCPStats:   latestMachine.tcpStats,
 			AgentUpSec: uint64(time.Since(agentStart).Seconds()),
 		}
 
