@@ -602,7 +602,16 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
           <thead><tr><th style="width:36px"></th><th>目标</th><th>类型</th><th>分组</th><th>节点状态</th><th>成功率(24h)</th><th>平均 / P95</th><th>采样</th><th style="min-width:150px">操作</th></tr></thead>
           <tbody id="targetBody"></tbody>
         </table></div></div></div>
-        <div class="hint-box" style="margin-top:14px">💡 目标会下发给所有 Agent：<b>不带冒号</b>走 ICMP Ping，<b>带 :端口</b>走 TCP 连接探测。失败样本同样记录，因此能算出真实丢包率。</div>
+        <div class="hint-box" style="margin-top:14px">💡 目标会下发给所有 Agent：<b>http(s)://</b> 走 HTTP 探测（检查状态码），<b>不带冒号</b>走 ICMP Ping，<b>带 :端口</b>走 TCP 连接探测。失败样本同样记录，因此能算出真实丢包率。</div>
+        {{ if .IsAdmin }}
+        <div class="card" style="margin-top:14px">
+          <div class="card-head"><h3 class="card-title">⚙️ Agent 采集频率 <span class="card-sub">修改后下一个心跳自动生效，无需重装 Agent</span></h3><button class="btn btn-xs btn-primary" onclick="saveIntervals()">保存</button></div>
+          <div class="card-body">
+            <div class="field-row"><div class="field-row-main">心跳间隔<small>节点状态刷新与指标上报频率（2~300 秒）</small></div><div class="field-row-ctl"><input class="input" id="cfgHeartbeat" type="number" min="2" max="300"><span class="field-unit">秒</span></div></div>
+            <div class="field-row"><div class="field-row-main">目标探测间隔<small>对每个监控目标发起探测的频率（5~3600 秒）</small></div><div class="field-row-ctl"><input class="input" id="cfgPing" type="number" min="5" max="3600"><span class="field-unit">秒</span></div></div>
+          </div>
+        </div>
+        {{ end }}
 
         <!-- 目标详情 -->
         <div class="card" id="targetDetailCard" style="display:none;margin-top:16px">
@@ -633,13 +642,17 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
         <div class="page-head">
           <div><h1 class="page-title">告警中心</h1><p class="page-desc">活跃告警确认 · 历史记录回溯</p></div>
           <div class="page-actions">
-            {{ if .IsAdmin }}<button class="btn btn-sm" id="ackAllBtn">✓ 确认全部</button><button class="btn btn-sm" data-goto="settings" data-panel="alert">⚙ 告警规则</button>{{ end }}
+            {{ if .IsAdmin }}<button class="btn btn-sm" id="ackAllBtn">✓ 确认全部</button><button class="btn btn-sm" onclick="openSilenceDialog()">🔇 临时静默</button><button class="btn btn-sm" data-goto="settings" data-panel="alert">⚙ 告警规则</button>{{ end }}
           </div>
         </div>
         <div class="stat-row" id="alertStats"></div>
         <div class="card" style="margin-bottom:14px">
           <div class="card-head"><h3 class="card-title">🚨 活跃告警 <span class="card-sub">状态未解除的规则</span></h3></div>
           <div class="card-body" id="activeAlerts"></div>
+        </div>
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-head"><h3 class="card-title">🔇 生效中的静默 <span class="card-sub">到期自动恢复</span></h3></div>
+          <div class="card-body" style="padding:6px 14px" id="silenceList"></div>
         </div>
         <div class="card">
           <div class="card-head"><h3 class="card-title">🕘 历史告警</h3><select class="select select-sm" id="alertKindFilter"><option value="all">全部类型</option><option value="offline">离线</option><option value="cpu">CPU</option><option value="mem">内存</option><option value="disk">磁盘</option></select></div>
@@ -806,7 +819,7 @@ function loadView(view){
   if(view==='nodes'){renderNodes();refreshGroupTree()}
   if(view==='analytics'){renderAnalytics()}
   if(view==='targets'){loadTargetsFull()}
-  if(view==='alerts'){loadAlerts(true)}
+  if(view==='alerts'){loadAlerts(true);loadSilences()}
   if(view==='events'){loadEvents(true)}
   if(view==='sla'){loadSLA()}
   if(view==='maintenance'){loadMaintenance()}
@@ -1182,6 +1195,35 @@ function ackAlert(id,kind){
   postJSON('/api/settings/alerts/ack-bulk',{ids:[id],kind:kind}).then(check).then(function(r){toast('已确认 '+r.count+' 条告警','ok');loadAlerts(true)}).catch(function(e){toast('操作失败','err')});
 }
 
+/* ---------- 临时静默 ---------- */
+function loadSilences(){
+  if(!CFG.isAdmin)return;
+  fetch('/api/settings/silences').then(function(r){return r.json()}).then(function(d){
+    var items=(d.items||[]).filter(function(x){return x.active});
+    $('silenceList').innerHTML=items.length?items.map(function(x){
+      var left=Math.max(0,Math.floor((new Date(x.expires_at).getTime()-Date.now())/60000));
+      return '<div class="field-row"><div class="field-row-main"><b>🔇 '+(x.kind?esc(x.kind.toUpperCase()):'全部告警')+'</b> '+
+        (x.agent_id?'<span class="badge neutral">'+esc(S.nodes[x.agent_id]?S.nodes[x.agent_id].name:x.agent_id)+'</span>':'<span class="badge neutral">全部节点</span>')+
+        '<small>'+esc(x.reason||'无说明')+'</small></div>'+
+        '<div class="field-row-ctl"><span class="badge warn">剩 '+left+' 分钟</span><button class="btn btn-xs" onclick="delSilence('+x.id+')">解除</button></div></div>';
+    }).join(''):'<div class="ap-sub">暂无生效的静默规则</div>';
+  }).catch(function(){});
+}
+function delSilence(id){postJSON('/api/settings/silences/delete',{id:id}).then(check).then(function(){toast('已解除静默','ok');loadSilences()}).catch(function(){})}
+function openSilenceDialog(){
+  var nodes='<option value="">全部节点</option>'+Object.keys(S.nodes).map(function(id){return '<option value="'+esc(id)+'">'+esc(S.nodes[id].name||id)+'</option>'}).join('');
+  var body='<div class="field"><label>节点</label><select class="input" id="silNode">'+nodes+'</select></div>'+
+    '<div class="field"><label>告警类型</label><select class="input" id="silKind"><option value="">全部类型</option><option value="offline">离线</option><option value="cpu">CPU</option><option value="mem">内存</option><option value="disk">磁盘</option><option value="target">目标不可达</option></select></div>'+
+    '<div class="field"><label>静默时长（分钟）</label><input class="input" id="silMin" type="number" value="30" min="1" max="10080"></div>'+
+    '<div class="field"><label>原因</label><input class="input" id="silReason" placeholder="例如 正在排查网络抖动"></div>';
+  askConfirm('临时静默告警',body,function(){
+    var m=+$('silMin').value;
+    if(!m||m<1||m>10080){toast('时长需在 1~10080 分钟','warn');return false}
+    postJSON('/api/settings/silences',{agent_id:$('silNode').value,kind:$('silKind').value,minutes:m,reason:$('silReason').value.trim()})
+      .then(check).then(function(){toast('已静默 '+m+' 分钟','ok');loadSilences()}).catch(function(e){toast(e.message,'err')});
+  },true,'静默');
+}
+
 /* ---------- 事件流 ---------- */
 function renderEvents(){
   if(!S.events.length){$('eventTimeline').innerHTML='<div class="empty"><div class="ic">📋</div><div class="t">暂无事件</div></div>';return}
@@ -1209,6 +1251,9 @@ var TARGET_TEMPLATES=[
 var targetState={search:'',group:'',filter:'all',health:[],detail:null,hours:24};
 
 function loadTargetsFull(){
+  if(CFG.isAdmin)fetch('/api/settings/agent_interval').then(function(r){return r.json()}).then(function(d){
+    $('cfgHeartbeat').value=d.heartbeat_sec||5;$('cfgPing').value=d.ping_sec||20;
+  }).catch(function(){});
   loadTargets().then(function(){return fetch('/api/targets/health').then(function(r){return r.json()})}).then(function(d){
     targetState.health=d.items||[];
     var badge=$('navTargetCount');if(badge){badge.style.display=S.targets.length?'':'none';badge.textContent=S.targets.length}
@@ -1334,6 +1379,11 @@ function loadTargetHistory(){
       {label:'成功率 %',data:items.map(function(x){return x.rate}),borderColor:'#059669',borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:'rgba(5,150,105,.08)'}
     ]},options:opt2});
   }).catch(function(){});
+}
+function saveIntervals(){
+  var hb=+$('cfgHeartbeat').value,pg=+$('cfgPing').value;
+  post('/api/settings/agent_interval',{heartbeat_sec:hb,ping_sec:pg}).then(check)
+    .then(function(){toast('采集频率已保存，下个心跳生效','ok')}).catch(function(e){toast(e.message,'err')});
 }
 function exportTargets(){
   var rows=[['目标','别名','类型','分组','超时','启用']].concat(S.targets.map(function(t){return [t.target,t.alias||'',t.type||'',t.group||'',t.timeout||2,t.enabled?'是':'否']}));

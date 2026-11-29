@@ -14,7 +14,6 @@ import (
 	"html/template"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,9 +48,11 @@ type PingTargetConfig struct {
 	Target  string `json:"target"`
 	Alias   string `json:"alias"`
 	Enabled bool   `json:"enabled"` // 默认 true，老配置反序列化时自动补齐
-	Type    string `json:"type"`    // icmp / tcp（由 target 是否带冒号推断）
+	Type    string `json:"type"`    // icmp / tcp / http / https
 	Group   string `json:"group"`   // 目标分组，便于归类
 	Timeout int    `json:"timeout"` // 单次探测超时（秒），默认 2
+	Expect  int    `json:"expect"`  // HTTP 期望状态码（0 = 接受任意 2xx/3xx）
+	Insecure bool  `json:"insecure"` // HTTP(S) 是否跳过 TLS 证书校验
 }
 
 // UnmarshalJSON 兼容老配置：早期只有 target / alias 两个字段，
@@ -63,14 +64,17 @@ func (p *PingTargetConfig) UnmarshalJSON(data []byte) error {
 		Alias   string `json:"alias"`
 		Enabled *bool  `json:"enabled"`
 		Type    string `json:"type"`
-		Group   string `json:"group"`
-		Timeout *int   `json:"timeout"`
+		Group    string `json:"group"`
+		Timeout  *int   `json:"timeout"`
+		Expect   int    `json:"expect"`
+		Insecure bool   `json:"insecure"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	p.Target, p.Alias = raw.Target, raw.Alias
 	p.Type, p.Group = raw.Type, raw.Group
+	p.Expect, p.Insecure = raw.Expect, raw.Insecure
 	p.Enabled = raw.Enabled == nil || *raw.Enabled
 	p.Timeout = 2
 	if raw.Timeout != nil && *raw.Timeout > 0 {
@@ -87,12 +91,23 @@ func normalizePingTarget(t PingTargetConfig) PingTargetConfig {
 	if t.Timeout <= 0 || t.Timeout > 30 {
 		t.Timeout = 2
 	}
-	if t.Type != "icmp" && t.Type != "tcp" {
-		if strings.Contains(t.Target, ":") {
+	switch t.Type {
+	case "icmp", "tcp", "http", "https":
+	default:
+		// 按 target 形态推断：URL 走 http(s)，带冒号走 tcp，其余 icmp
+		low := strings.ToLower(t.Target)
+		if strings.HasPrefix(low, "https://") {
+			t.Type = "https"
+		} else if strings.HasPrefix(low, "http://") {
+			t.Type = "http"
+		} else if strings.Contains(t.Target, ":") {
 			t.Type = "tcp"
 		} else {
 			t.Type = "icmp"
 		}
+	}
+	if t.Expect < 0 || t.Expect > 599 {
+		t.Expect = 0
 	}
 	return t
 }
@@ -129,6 +144,8 @@ var (
 		UpdateProxy        string // 下载加速镜像前缀
 		RestartCmd         string // 更新后重启命令（留空自动检测）
 		AgentBundleVersion string // 面板已缓存的客户端版本
+		HeartbeatSec       int    // Agent 心跳间隔（秒）
+		PingSec            int    // Agent 探测间隔（秒）
 		// === 告警规则（详见 alert.go）===
 		AlertEnabled     bool
 		AlertOffline     bool
@@ -232,9 +249,11 @@ type UpdateCommand struct {
 }
 
 type AgentResponse struct {
-	Status      string             `json:"status"`
-	PingTargets []PingTargetConfig `json:"ping_targets"`
-	Update      *UpdateCommand     `json:"update,omitempty"`
+	Status       string             `json:"status"`
+	PingTargets  []PingTargetConfig `json:"ping_targets"`
+	Update       *UpdateCommand     `json:"update,omitempty"`
+	HeartbeatSec int                `json:"heartbeat_sec,omitempty"` // 心跳间隔（秒）
+	PingSec      int                `json:"ping_sec,omitempty"`      // 探测间隔（秒）
 }
 
 // ================= HTML 模版 =================
@@ -391,7 +410,7 @@ func runServer(port string) {
 		panic(err)
 	}
 
-	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{}, &NodeStatusSample{}, &MaintenanceWindow{})
+	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{}, &NodeStatusSample{}, &MaintenanceWindow{}, &AlertSilence{})
 	loadGlobalConfig()
 	go monitorAlerts()
 	go cleanupMaintenance()
@@ -754,7 +773,11 @@ func runServer(port string) {
 				cacheMutex.Lock()
 				statusCache[s.AgentID] = s
 				cacheMutex.Unlock()
-				c.JSON(200, AgentResponse{Status: "ok", PingTargets: targets, Update: upd})
+				globalConfig.RLock()
+			hbSec, pingSec := globalConfig.HeartbeatSec, globalConfig.PingSec
+			globalConfig.RUnlock()
+			c.JSON(200, AgentResponse{Status: "ok", PingTargets: targets, Update: upd,
+				HeartbeatSec: hbSec, PingSec: pingSec})
 			} else {
 				// 静默吞掉解析错误会返回 200 空响应，Agent 侧的故障从此无从排查
 				c.AbortWithStatus(400)
@@ -922,7 +945,9 @@ func runServer(port string) {
 			// 事件流与告警批量操作（详见 events.go）
 			registerEventRoutes(auth)
 			registerMaintenanceRoutes(auth)
+			registerSilenceRoutes(auth)
 			registerTargetAuthRoutes(auth)
+			registerTargetProbeRoutes(auth)
 
 			auth.POST("/settings/create_node", func(c *gin.Context) {
 				name := c.PostForm("name")
@@ -1038,6 +1063,33 @@ func runServer(port string) {
 				} else {
 					c.Status(400)
 				}
+			})
+
+			// Agent 采集频率：注册表与持久化
+			auth.GET("/settings/agent_interval", func(c *gin.Context) {
+				globalConfig.RLock()
+				hb, pg := globalConfig.HeartbeatSec, globalConfig.PingSec
+				globalConfig.RUnlock()
+				c.JSON(200, gin.H{"heartbeat_sec": hb, "ping_sec": pg})
+			})
+			auth.POST("/settings/agent_interval", func(c *gin.Context) {
+				hb, e1 := strconv.Atoi(c.PostForm("heartbeat_sec"))
+				pg, e2 := strconv.Atoi(c.PostForm("ping_sec"))
+				if e1 != nil || e2 != nil {
+					c.String(400, "参数格式不正确")
+					return
+				}
+				if hb < 2 || hb > 300 || pg < 5 || pg > 3600 {
+					c.String(400, "心跳间隔需 2~300 秒，探测间隔需 5~3600 秒")
+					return
+				}
+				saveConfig("heartbeat_sec", strconv.Itoa(hb))
+				saveConfig("ping_sec", strconv.Itoa(pg))
+				globalConfig.Lock()
+				globalConfig.HeartbeatSec, globalConfig.PingSec = hb, pg
+				globalConfig.Unlock()
+				audit(c, "agent_interval", "", fmt.Sprintf("采集频率：心跳 %ds / 探测 %ds", hb, pg), true)
+				c.Status(200)
 			})
 
 			auth.GET("/settings/get_global_targets", func(c *gin.Context) {
@@ -1370,6 +1422,8 @@ func loadGlobalConfig() {
 	globalConfig.AlertKeepDays = 30
 	globalConfig.HistoryKeepHours = 24
 	globalConfig.AuditKeepDays = 90
+	globalConfig.HeartbeatSec = 5
+	globalConfig.PingSec = 20
 	globalConfig.SessionEpoch = ""
 	defaultTargets := []PingTargetConfig{
 		{Target: "8.8.8.8:53", Alias: "Google DNS", Type: "tcp", Enabled: true, Timeout: 2, Group: "公网 DNS"},
@@ -1415,6 +1469,10 @@ func loadGlobalConfig() {
 			globalConfig.RestartCmd = c.Value
 		case "agent_bundle_version":
 			globalConfig.AgentBundleVersion = c.Value
+		case "heartbeat_sec":
+			globalConfig.HeartbeatSec, _ = strconv.Atoi(c.Value)
+		case "ping_sec":
+			globalConfig.PingSec, _ = strconv.Atoi(c.Value)
 		// === 告警规则 ===
 		case "alert_enabled":
 			globalConfig.AlertEnabled, _ = strconv.ParseBool(c.Value)
@@ -1481,6 +1539,8 @@ func loadGlobalConfig() {
 		"alert_keep_days":    strconv.Itoa(globalConfig.AlertKeepDays),
 		"history_keep_hours": strconv.Itoa(globalConfig.HistoryKeepHours),
 		"audit_keep_days":    strconv.Itoa(globalConfig.AuditKeepDays),
+		"heartbeat_sec":      strconv.Itoa(globalConfig.HeartbeatSec),
+		"ping_sec":           strconv.Itoa(globalConfig.PingSec),
 	}
 	for k, v := range defaults {
 		if !seen[k] {
@@ -1754,8 +1814,9 @@ func runAgent(server, token, id string) {
 	var lastTime time.Time
 	currentTargets := []PingTargetConfig{{Target: "8.8.8.8:53", Alias: "Google DNS", Type: "tcp", Enabled: true, Timeout: 2}}
 
-	// Ping 频率控制变量
-	const pingInterval = 20 * time.Second
+	// 采集频率：服务端可下发，Agent 动态应用；未下发时用默认值
+	pingInterval := 20 * time.Second
+	heartbeatInterval := 5 * time.Second
 
 	var latestPingResults = make(map[string]int64) // 缓存 Ping 结果
 	var lastPingTime time.Time                     // 上次 Ping 的时间
@@ -1817,30 +1878,17 @@ func runAgent(server, token, id string) {
 					continue // 停用的目标不发起探测
 				}
 				wg.Add(1)
-				go func(target, kind string, timeoutSec int) {
+				go func(t PingTargetConfig) {
 					defer wg.Done()
-					var ms int64
-					if timeoutSec <= 0 || timeoutSec > 30 {
-						timeoutSec = 2
-					}
-					// 服务端配置优先，其次按 target 形态推断
-					if kind == "tcp" || (!kindIsICMP(kind) && strings.Contains(target, ":")) {
-						start := time.Now()
-						if conn, err := net.DialTimeout("tcp", target, time.Duration(timeoutSec)*time.Second); err == nil {
-							ms = time.Since(start).Milliseconds()
-							conn.Close()
-						}
-					} else {
-						ms = execPing(target, timeoutSec)
-					}
-					// 失败也要上报（-1），否则面板分不清「目标不可达」和「根本没测」
+					// 与面板「连通性测试」共用同一套判定，避免口径漂移
+					ms, _ := probeTarget(t)
 					if ms <= 0 {
-						ms = -1
+						ms = -1 // 失败也上报，面板据此算真实丢包率
 					}
 					mu.Lock()
-					tempResults[target] = ms
+					tempResults[t.Target] = ms
 					mu.Unlock()
-				}(t.Target, t.Type, t.Timeout)
+				}(t)
 			}
 			wg.Wait()
 
@@ -1889,6 +1937,19 @@ func runAgent(server, token, id string) {
 						lastPingTime = time.Time{}
 					}
 				}
+				// 采集频率由服务端统一下发，改配置无需重装 Agent
+				if serverResp.HeartbeatSec >= 2 && serverResp.HeartbeatSec <= 300 {
+					if d := time.Duration(serverResp.HeartbeatSec) * time.Second; d != heartbeatInterval {
+						fmt.Printf("Config Update: Heartbeat -> %ds\n", serverResp.HeartbeatSec)
+						heartbeatInterval = d
+					}
+				}
+				if serverResp.PingSec >= 5 && serverResp.PingSec <= 3600 {
+					if d := time.Duration(serverResp.PingSec) * time.Second; d != pingInterval {
+						fmt.Printf("Config Update: Ping -> %ds\n", serverResp.PingSec)
+						pingInterval = d
+					}
+				}
 
 				// [新增] 处理面板下发的自更新指令
 				if serverResp.Update != nil && serverResp.Update.URL != "" {
@@ -1905,7 +1966,7 @@ func runAgent(server, token, id string) {
 			}
 		}
 
-		time.Sleep(5 * time.Second)
+		time.Sleep(heartbeatInterval)
 	}
 }
 
@@ -1965,8 +2026,6 @@ func uninstallAgent() {
 // 各平台的超时参数不同：Windows 用 -w 毫秒；Linux 用 -W 秒；
 // macOS/BSD 的 -W 是 deadline（毫秒），必须用 -t 指定等待秒数 ——
 // 早期统一用 -W 1 在 macOS 上等于 1 毫秒，几乎必然超时。
-func kindIsICMP(k string) bool { return k == "icmp" }
-
 func execPing(ip string, timeoutSec int) int64 {
 	if timeoutSec <= 0 || timeoutSec > 30 {
 		timeoutSec = 2

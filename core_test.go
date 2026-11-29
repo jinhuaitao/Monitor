@@ -347,3 +347,64 @@ func TestSessionKeySources(t *testing.T) {
 	}
 	os.Unsetenv("SESSION_KEY_FILE")
 }
+
+func TestNormalizePingTargetHTTP(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"https://example.com/health", "https"},
+		{"http://example.com", "http"},
+		{"1.1.1.1:53", "tcp"},
+		{"8.8.8.8", "icmp"},
+		{"HTTPS://EXAMPLE.COM", "https"},
+	}
+	for _, c := range cases {
+		got := normalizePingTarget(PingTargetConfig{Target: c.in}).Type
+		if got != c.want {
+			t.Errorf("normalize(%q).Type = %s, want %s", c.in, got, c.want)
+		}
+	}
+	// 显式指定类型不能被推断覆盖
+	if got := normalizePingTarget(PingTargetConfig{Target: "example.com:8080", Type: "http"}).Type; got != "http" {
+		t.Errorf("显式 http 类型不应被覆盖, got %s", got)
+	}
+	// 非法状态码归零
+	if got := normalizePingTarget(PingTargetConfig{Target: "x", Expect: 999}).Expect; got != 0 {
+		t.Errorf("非法 expect 应归零, got %d", got)
+	}
+}
+
+func TestSilenceMatches(t *testing.T) {
+	now := time.Now()
+	s := AlertSilence{AgentID: "node-a", Kind: "cpu", ExpiresAt: now.Add(time.Hour)}
+	if !silenceMatches(s, "node-a", "cpu", "", now) {
+		t.Error("应命中")
+	}
+	if silenceMatches(s, "node-b", "cpu", "", now) {
+		t.Error("不同节点不应命中")
+	}
+	if silenceMatches(s, "node-a", "mem", "", now) {
+		t.Error("不同告警类型不应命中")
+	}
+	if silenceMatches(s, "node-a", "cpu", "", now.Add(2*time.Hour)) {
+		t.Error("过期静默不应命中")
+	}
+	// 全部类型
+	s.Kind = "all"
+	if !silenceMatches(s, "node-a", "disk", "", now) {
+		t.Error("all 应命中任意类型")
+	}
+}
+
+func TestAlertKeyHelpers(t *testing.T) {
+	if got := baseAlertKind("@8.8.8.8@target"); got != "target" {
+		t.Errorf("应为 target, got %s", got)
+	}
+	if got := baseAlertKind("cpu"); got != "cpu" {
+		t.Errorf("应为 cpu, got %s", got)
+	}
+	if got := targetFromAlertKey("@8.8.8.8@target"); got != "8.8.8.8" {
+		t.Errorf("目标提取错误: %s", got)
+	}
+	if got := targetFromAlertKey("cpu"); got != "" {
+		t.Errorf("普通告警不应有目标, got %s", got)
+	}
+}

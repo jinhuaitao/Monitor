@@ -99,6 +99,12 @@ func alertStateKey(agentID, kind string) string { return agentID + "|" + kind }
 // cooldown = 0 明确表示「只在状态变化时通知一次」，而不是"每轮都发"。
 // 早期版本如果把 0 当作"立即冷却完毕"，就会退化成 5 秒一条的轰炸。
 func fireAlert(agentID, nodeName, kind, level, msg string, cooldownMin int) {
+	// 静默规则在发送前短路：记录不落库、状态不翻转，
+	// 静默到期后下一轮检测会自然重新触发，无需人工恢复。
+	target := targetFromAlertKey(kind)
+	if isSilenced(agentID, baseAlertKind(kind), target, time.Now()) {
+		return
+	}
 	key := alertStateKey(agentID, kind)
 
 	alertStates.Lock()
@@ -121,6 +127,23 @@ func fireAlert(agentID, nodeName, kind, level, msg string, cooldownMin int) {
 	}
 	sendAlert(msg)
 	recordAlertEvent(agentID, nodeName, kind, level, msg)
+}
+
+// baseAlertKind 从状态 key 中还原规则类型。
+// target 告警的 key 形如 "@8.8.8.8@target"，其余就是 kind 本身。
+func baseAlertKind(kind string) string {
+	if strings.HasSuffix(kind, "@target") {
+		return "target"
+	}
+	return kind
+}
+
+func targetFromAlertKey(kind string) string {
+	if !strings.HasSuffix(kind, "@target") {
+		return ""
+	}
+	core := strings.TrimSuffix(kind, "@target")
+	return strings.TrimPrefix(core, "@")
 }
 
 // resolveAlert 解除某条规则。

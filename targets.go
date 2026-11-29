@@ -190,6 +190,32 @@ func registerTargetRoutes(api *gin.RouterGroup) {
 
 }
 
+// registerTargetProbeRoutes 连通性测试（需管理员）
+func registerTargetProbeRoutes(auth *gin.RouterGroup) {
+	auth.POST("/settings/targets/test", func(c *gin.Context) {
+		var req PingTargetConfig
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(400, gin.H{"error": "参数格式不正确"})
+			return
+		}
+		req = normalizePingTarget(req)
+		if req.Target == "" {
+			c.JSON(400, gin.H{"error": "请填写目标地址"})
+			return
+		}
+		// 面板端探测上限放宽到 10 秒，避免慢目标误判
+		if req.Timeout <= 0 || req.Timeout > 10 {
+			req.Timeout = 3
+		}
+		ms, detail := probeTarget(req)
+		ok := ms > 0
+		c.JSON(200, gin.H{
+			"ok": ok, "delay_ms": ms, "detail": detail,
+			"target": req.Target, "type": req.Type,
+		})
+	})
+}
+
 // registerTargetAuthRoutes 注册需要管理员身份的目标历史接口
 func registerTargetAuthRoutes(auth *gin.RouterGroup) {
 	auth.GET("/settings/targets/history", func(c *gin.Context) {
