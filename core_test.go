@@ -318,3 +318,32 @@ func TestAgentEnvFilePermission(t *testing.T) {
 		t.Errorf("单引号应被转义, got %q", b)
 	}
 }
+
+func TestSessionKeySources(t *testing.T) {
+	// 环境变量：hex 形式
+	os.Setenv("SESSION_KEY", strings.Repeat("ab", 32))
+	os.Unsetenv("SESSION_KEY_FILE")
+	got := loadOrCreateSessionKey()
+	if len(got) != 32 {
+		t.Errorf("hex 环境变量应解出 32 字节, got %d", len(got))
+	}
+
+	// 环境变量过短：应忽略（不 panic）
+	os.Setenv("SESSION_KEY", "short")
+	got = loadOrCreateSessionKey()
+	if len(got) < 32 {
+		t.Errorf("过短环境变量应被忽略并回落, got %d", len(got))
+	}
+	os.Unsetenv("SESSION_KEY")
+
+	// 文件形式
+	p := "/tmp/hm-session-key-test"
+	os.WriteFile(p, []byte(strings.Repeat("cd", 32)+"\n"), 0600)
+	defer os.Remove(p)
+	os.Setenv("SESSION_KEY_FILE", p)
+	got = loadOrCreateSessionKey()
+	if len(got) != 32 {
+		t.Errorf("文件密钥应解出 32 字节, got %d", len(got))
+	}
+	os.Unsetenv("SESSION_KEY_FILE")
+}

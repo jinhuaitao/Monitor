@@ -542,7 +542,7 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
         <div class="toolbar">
           <div class="search-field">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-            <input type="text" id="nodeSearch" placeholder="搜索名称 / ID / IP / 系统…" autocomplete="off">
+            <input type="text" id="nodeSearch" name="hm_node_search" placeholder="搜索名称 / ID / IP / 系统…" autocomplete="new-password" data-lpignore="true" data-form-type="other" spellcheck="false">
           </div>
           <div class="seg" id="nodeStatusFilter"><button class="on" data-f="all">全部</button><button data-f="online">在线</button><button data-f="offline">离线</button><button data-f="warning">告警</button></div>
           <select class="select select-sm" id="nodeGroupFilter"><option value="">全部分组</option></select>
@@ -594,7 +594,7 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
         </div>
         <div class="stat-row" id="targetStats"></div>
         <div class="toolbar">
-          <div class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="text" id="targetSearch" placeholder="搜索目标 / 别名 / 分组…" autocomplete="off"></div>
+          <div class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="text" id="targetSearch" name="hm_target_search" placeholder="搜索目标 / 别名 / 分组…" autocomplete="new-password" data-lpignore="true" data-form-type="other" spellcheck="false"></div>
           <select class="select select-sm" id="targetGroup"><option value="">全部分组</option></select>
           <div class="seg" id="targetFilter"><button class="on" data-f="all">全部</button><button data-f="healthy">健康</button><button data-f="degraded">异常</button><button data-f="disabled">已停用</button></div>
         </div>
@@ -674,7 +674,6 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
           <nav class="settings-nav" id="settingsNav">
             <button class="on" data-panel="overview">📊 运行概览</button>
             <button data-panel="nodes">🖥️ 节点管理</button>
-            <button data-panel="targets">🎯 监控目标</button>
             <button data-panel="alert">🔔 告警设置</button>
             <div class="sep"></div>
             <button data-panel="update">🔄 版本更新</button>
@@ -706,7 +705,7 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
   <div class="cmd">
     <div class="cmd-input-wrap">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-      <input type="text" id="cmdInput" placeholder="输入命令或搜索节点…" autocomplete="off">
+      <input type="text" id="cmdInput" name="hm_cmd_input" placeholder="输入命令或搜索节点…" autocomplete="new-password" data-lpignore="true" data-form-type="other" spellcheck="false">
       <kbd>ESC</kbd>
     </div>
     <div class="cmd-results" id="cmdResults"></div>
@@ -1038,9 +1037,13 @@ function openDetail(id){
     ['节点分组',s.group?esc(s.group):'—']
   ];
   var html='<div class="kv">'+kv.map(function(r){return '<div class="k">'+r[0]+'</div><div class="v">'+r[1]+'</div>'}).join('')+'</div>';
+  // 全部监控目标的当前延迟：早期只显示 ping_results 的第一个键，
+  // 配置了多个目标时其余目标根本看不到，且失败样本(-1)会显示成负数
+  html+='<div class="divider"></div><div class="section-title">🎯 监控目标延迟 <span class="card-sub" id="detailTargetCount"></span></div>';
+  html+='<div class="card"><div class="card-body" style="padding:6px 14px" id="detailTargets"></div></div>';
   html+='<div class="divider"></div><div class="section-title">历史趋势</div>';
   html+='<div class="card"><div class="card-body"><div class="chart-box sm"><canvas id="dChartCpu"></canvas></div></div></div>';
-  html+='<div class="card" style="margin-top:10px"><div class="card-body"><div class="chart-box sm"><canvas id="dChartPing"></canvas></div></div></div>';
+  html+='<div class="card" style="margin-top:10px"><div class="card-head"><h3 class="card-title">延迟趋势 <span class="card-sub">按目标分线</span></h3></div><div class="card-body"><div class="chart-box sm"><canvas id="dChartPing"></canvas></div></div></div>';
   if(CFG.isAdmin){
     html+='<div class="divider"></div><div class="section-title">管理操作</div><div class="card"><div class="card-body">'+
       '<div class="field-row"><div class="field-row-main">维护模式<small>期间不触发任何告警</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="dMaint" '+(s.maintenance?'checked':'')+' onchange="toggleMeta(\''+esc(id)+'\',\'maintenance\',this.checked)"><span class="track"></span></label></div></div>'+
@@ -1050,10 +1053,34 @@ function openDetail(id){
   }
   $('detailBody').innerHTML=html;
   $('detailDrawer').classList.add('open');
+  renderDetailTargets(id);
   loadDetailCharts(id);
 }
+// 渲染该节点对所有监控目标的当前探测结果
+function renderDetailTargets(id){
+  var s=S.nodes[id],box=$('detailTargets');if(!s||!box)return;
+  var results=s.ping_results||{};
+  var targets=S.targets.length?S.targets:Object.keys(results).map(function(t){return {target:t,alias:'',type:t.indexOf(':')>=0?'tcp':'icmp'}});
+  $('detailTargetCount').textContent=targets.length+' 个目标';
+  if(!targets.length){box.innerHTML='<div class="empty" style="padding:20px"><div class="t">暂无监控目标</div></div>';return}
+  box.innerHTML=targets.map(function(t){
+    var v=results[t.target];
+    var state,color,txt;
+    if(v===undefined){state='无数据';color='var(--text-3)';txt='—'}
+    else if(v<0){state='不可达';color='var(--danger)';txt='失败'}
+    else{state='正常';color='var(--success)';txt=v+' ms'}
+    return '<div class="field-row"><div class="field-row-main"><b>'+esc(t.alias||t.target)+'</b> <span class="badge '+(t.enabled===false?'neutral':'brand')+'">'+esc((t.type||'').toUpperCase())+'</span>'+
+      '<small class="mono">'+esc(t.target)+'</small></div>'+
+      '<div class="field-row-ctl"><span class="badge" style="color:'+color+';background:transparent"><i style="background:'+color+'"></i>'+state+'</span><b style="font-family:var(--mono);color:'+color+';min-width:58px;text-align:right">'+txt+'</b></div></div>';
+  }).join('');
+}
+
 function closeDetail(){$('detailDrawer').classList.remove('open');detailId=null;Object.keys(detailCharts).forEach(function(k){detailCharts[k].destroy()});detailCharts={}}
-function updateDetailIfOpen(ids){if(!detailId||ids.indexOf(detailId)<0){if(detailId)closeDetail()}}
+function updateDetailIfOpen(ids){
+  if(!detailId)return;
+  if(ids.indexOf(detailId)<0){closeDetail();return}
+  renderDetailTargets(detailId);
+}
 function loadDetailCharts(id){
   Object.keys(detailCharts).forEach(function(k){detailCharts[k].destroy()});detailCharts={};
   fetch('/api/history/full?id='+encodeURIComponent(id)).then(function(r){return r.json()}).then(function(d){
@@ -1061,8 +1088,28 @@ function loadDetailCharts(id){
     var prep=function(list){var r=(list||[]).slice().reverse();return {l:r.map(function(x){return new Date(x.time).toLocaleTimeString()}),v:r.map(function(x){return x.val})}};
     var cpu=prep(d.cpu);
     detailCharts.cpu=new Chart($('dChartCpu').getContext('2d'),{type:'line',data:{labels:cpu.l,datasets:[{label:'CPU %',data:cpu.v,borderColor:'#2563eb',borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:'rgba(37,99,235,.08)'}]},options:chartOpt(dark,100)});
+    // 按目标分组：早期所有目标混成一条线，多目标时曲线完全失真
     var pings=(d.ping||[]).slice().reverse();
-    detailCharts.ping=new Chart($('dChartPing').getContext('2d'),{type:'line',data:{labels:pings.map(function(x){return new Date(x.time).toLocaleTimeString()}),datasets:[{label:'延迟 ms',data:pings.map(function(x){return x.val}),borderColor:'#059669',borderWidth:2,pointRadius:0,tension:.35}]},options:chartOpt(dark)});
+    var byTarget={};
+    pings.forEach(function(x){
+      var k=x.target||'默认目标';
+      if(!byTarget[k])byTarget[k]={};
+      var t=new Date(x.time).getTime();
+      byTarget[k][t]=x.val;
+    });
+    var times=[];
+    Object.keys(byTarget).forEach(function(k){Object.keys(byTarget[k]).forEach(function(t){if(times.indexOf(+t)<0)times.push(+t)})});
+    times.sort(function(a,b){return a-b});
+    var palette=['#059669','#2563eb','#d97706','#7c3aed','#dc2626','#0891b2','#ec4899'];
+    var ds=Object.keys(byTarget).sort().map(function(k,i){
+      var alias=k;
+      for(var j=0;j<S.targets.length;j++){if(S.targets[j].target===k&&S.targets[j].alias){alias=S.targets[j].alias;break}}
+      return {label:alias,data:times.map(function(t){return byTarget[k][t]!==undefined?byTarget[k][t]:null}),
+        borderColor:palette[i%palette.length],borderWidth:2,pointRadius:0,pointHoverRadius:3,spanGaps:true,tension:.35};
+    });
+    detailCharts.ping=new Chart($('dChartPing').getContext('2d'),{type:'line',
+      data:{labels:times.map(function(t){return new Date(t).toLocaleTimeString()}),datasets:ds},
+      options:chartOpt(dark)});
   }).catch(function(){});
 }
 function toggleMeta(id,key,val){
@@ -1451,7 +1498,6 @@ function renderSettings(){
   box.innerHTML=[
     panelHTML('overview','📊 运行概览','面板与节点整体健康度','<div class="stat-row" id="sysStats"></div><div class="section-title">面板运行环境 <button class="btn btn-xs" onclick="loadSystemInfo()">刷新</button></div><div class="kv" id="sysKv"></div>'),
     panelHTML('nodes','🖥️ 节点管理','重命名 / 分组 / 静音 / 维护 / 删除','<div class="hint-box">删除节点后，仍在线的 Agent 会收到停止指令并自动清理自身。</div><div class="table-wrap"><table class="data"><thead><tr><th>节点</th><th>状态</th><th>分组</th><th>标记</th><th style="min-width:340px">操作</th></tr></thead><tbody id="settingsNodeBody"></tbody></table></div>'),
-    panelHTML('targets','🎯 监控目标','已迁移到独立工作区','<div class="hint-box">监控目标已升级为独立工作区，包含可用性统计、延迟分位数、批量导入导出等能力。<br><br><button class="btn btn-primary btn-sm" data-goto="targets">打开监控目标工作区 →</button></div>'),
     panelHTML('alert','🔔 告警设置','规则决定何时报，通道决定报到哪',alertPanelHTML()),
     panelHTML('update','🔄 版本更新','面板自更新与客户端批量更新',updatePanelHTML()),
     panelHTML('install','➕ 接入节点','面板地址 / Token / 安装命令',installPanelHTML()),
@@ -1476,7 +1522,6 @@ function loadPanel(p,force){
   panelLoaded[p]=1;
   if(p==='overview')loadSystemInfo();
   if(p==='nodes')renderSettingsNodes();
-  if(p==='targets')renderTargets();
   if(p==='alert'){loadAlertRules();loadAlertHistory()}
   if(p==='update'){checkUpdate(true);loadUpdateInfo()}
   if(p==='install')refreshInstallInfo();

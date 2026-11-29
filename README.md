@@ -68,7 +68,25 @@ docker run -d --name monitor \
   hub-monitor
 ```
 
-> 数据(含 SQLite 数据库)持久化在 `/app` 卷中;容器内以非 root 用户运行,并内置 `/healthz` 健康检查。
+> 数据(含 SQLite 数据库、Agent 二进制缓存)持久化在 `/app` 卷中;容器内以非 root 用户运行,并内置 `/healthz` 健康检查。
+>
+> ⚠️ **务必挂载卷**。`docker run` 时如果漏了 `-v monitor-data:/app`，数据库会写在容器可写层，
+> 容器一重建就丢失——包括会话密钥，表现为「重启后自动退出、要重新登录」。
+
+### 会话密钥持久化
+
+登录 Cookie 用密钥签名，密钥变化会让所有会话立即失效。默认密钥存在数据库的 `session_key` 配置项里，
+只要数据库持久化，重启面板就不会掉登录。容器编排场景建议显式注入固定密钥：
+
+```bash
+# 环境变量（hex 编码，至少 32 字节）
+export SESSION_KEY=$(openssl rand -hex 32)
+
+# 或用 secret 文件（Docker/K8s 挂载）
+export SESSION_KEY_FILE=/run/secrets/monitor_session_key
+```
+
+两者优先级高于数据库，即使数据库重建，只要密钥不变，已登录 Cookie 仍有效。
 
 首次访问 `http://<服务器IP>:8080` 会进入初始化页面,创建管理员账号即可使用。
 

@@ -36,11 +36,22 @@ RUN apk add --no-cache ca-certificates tzdata su-exec
 # 监听 8080 与读取 /proc 指标均无需特权。
 RUN adduser -D -u 1000 monitor
 
-# 启动脚本：把二进制复制到可写的 /app（数据目录），随后降权到 monitor 运行。
+# 关键：必须把构建阶段的二进制复制过来。
+# 早期版本运行阶段引用了 /usr/local/bin/monitor_bin —— 这个文件从未被 COPY，
+# 镜像启动时会 cp 失败；且没有 WORKDIR，数据库写到 /monitor.db 而非卷 /app，
+# 容器一重启会话密钥随库丢失，管理员就被迫重新登录。
+COPY --from=builder /build/monitor /usr/local/bin/monitor_bin
+
+# 工作目录必须是数据卷：dbPath 用的是相对路径 "monitor.db"，
+# 只有 WORKDIR=/app 才能保证数据库、Agent 缓存都落在持久化卷里。
+WORKDIR /app
+
+# 启动脚本：把二进制放到可写的 /app，随后降权到 monitor 运行。
 # 用 su-exec 而非直接 USER：兼容宿主目录 bind mount 属主为 root 的场景 ——
 # 脚本仍能以 root 修正 /app 属主，再切换身份。
 RUN printf '%s\n' \
       '#!/bin/sh' \
+      'set -e' \
       'mkdir -p /app' \
       'cp -f /usr/local/bin/monitor_bin /app/monitor' \
       'chmod +x /app/monitor' \
@@ -48,7 +59,7 @@ RUN printf '%s\n' \
       'exec su-exec monitor:monitor /app/monitor "$@"' \
       > /start.sh && chmod +x /start.sh
 
-# 挂载数据目录
+# 挂载数据目录（monitor.db / agents/ 都在这里，容器重启不丢会话）
 VOLUME /app
 
 EXPOSE 8080

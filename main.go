@@ -1287,23 +1287,61 @@ func tokenEqual(a, b string) bool {
 // 环境变量优先（多实例部署可统一），否则读库，首次运行随机生成并持久化。
 // 必须持久化：密钥一换，所有已登录会话立即失效，
 // 而面板自更新本来就是「替换二进制 + 重启」，管理员不该每次更新都被踢下线。
+// loadOrCreateSessionKey 取 Cookie 签名密钥，优先级：
+//   ① SESSION_KEY 环境变量（容器编排注入，需在下方校验长度）
+//   ② SESSION_KEY_FILE 指向的文件（Docker/K8s secret 挂载）
+//   ③ 数据库中的持久化值
+//   ④ 首次运行随机生成并落库
+//
+// 会话密钥一旦变化，全部已登录 Cookie 立即失效 —— 这正是「重启后被迫重新登录」
+// 的根因。因此除了落库，还提供环境变量/文件两条外部注入路径：
+// 即使数据库因未挂载卷而重建，只要注入同一个密钥，登录态依然保持。
 func loadOrCreateSessionKey() []byte {
-	if envKey := os.Getenv("SESSION_KEY"); envKey != "" {
-		return []byte(envKey)
+	// ① 环境变量
+	if envKey := strings.TrimSpace(os.Getenv("SESSION_KEY")); envKey != "" {
+		if k, err := hex.DecodeString(envKey); err == nil && len(k) >= 32 {
+			return k
+		}
+		// 非 hex 也接受原始字符串，但必须够长（cookie store 要求 >= 32 字节）
+		if len(envKey) >= 32 {
+			return []byte(envKey)
+		}
+		log.Printf("[session] SESSION_KEY 过短（需 32 字节以上），已忽略，改用持久化密钥")
 	}
+	// ② 文件（secret 挂载）
+	if path := strings.TrimSpace(os.Getenv("SESSION_KEY_FILE")); path != "" {
+		if b, err := os.ReadFile(path); err == nil {
+			v := strings.TrimSpace(string(b))
+			if k, err := hex.DecodeString(v); err == nil && len(k) >= 32 {
+				return k
+			}
+			if len(v) >= 32 {
+				return []byte(v)
+			}
+			log.Printf("[session] SESSION_KEY_FILE 内容过短，已忽略")
+		} else {
+			log.Printf("[session] 读取 SESSION_KEY_FILE 失败: %v", err)
+		}
+	}
+	// ③ 数据库
 	globalConfig.RLock()
 	stored := globalConfig.SessionKey
 	globalConfig.RUnlock()
 	if k, err := hex.DecodeString(stored); err == nil && len(k) >= 32 {
 		return k
 	}
+	// ④ 生成并落库
 	k := make([]byte, 32)
 	if _, err := rand.Read(k); err != nil {
 		log.Fatalf("无法生成会话密钥: %v", err)
 	}
-	saveConfig("session_key", hex.EncodeToString(k))
+	encoded := hex.EncodeToString(k)
+	// db 未初始化时（如单元测试）只返回内存密钥，不落库
+	if db != nil {
+		saveConfig("session_key", encoded)
+	}
 	globalConfig.Lock()
-	globalConfig.SessionKey = hex.EncodeToString(k)
+	globalConfig.SessionKey = encoded
 	globalConfig.Unlock()
 	return k
 }
