@@ -772,7 +772,7 @@ function copy(txt){if(navigator.clipboard&&window.isSecureContext){navigator.cli
 function fallbackCopy(txt){var t=document.createElement('textarea');t.value=txt;t.style.position='fixed';t.style.left='-9999px';document.body.appendChild(t);t.focus();t.select();try{document.execCommand('copy');toast('📋 已复制','ok')}catch(e){toast('复制失败','err')}document.body.removeChild(t)}
 function statusBadge(on){return on?'<span class="badge ok"><i></i>在线</span>':'<span class="badge err"><i></i>离线</span>'}
 function levelBadge(lv){var m={critical:'严重',warning:'警告',info:'恢复'};var k=(lv==='critical'||lv==='warning')?lv:'info';return '<span class="badge '+k+'"><i></i>'+m[lv]+'</span>'}
-function kindName(k){return {offline:'离线',online:'恢复',cpu:'CPU',mem:'内存',disk:'磁盘'}[k]||k||'—'}
+function kindName(k){return {offline:'离线',online:'恢复',cpu:'CPU',mem:'内存',disk:'磁盘',target:'目标不可达'}[k]||k||'—'}
 function svgPath(d){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">'+d+'</svg>'}
 
 /* ---------- 主题 / 背景 ---------- */
@@ -939,7 +939,13 @@ function nodeCardHTML(id,s){
       '<span class="nc-f">📶 <b>'+pingVal(s)+'</b></span>'+
     '</div>'+(chips?'<div style="margin-top:9px;display:flex;gap:5px;flex-wrap:wrap">'+chips+'</div>':'')+'</div>';
 }
-function pingVal(s){if(!s.ping_results)return '—';var ks=Object.keys(s.ping_results);if(!ks.length)return '—';return s.ping_results[ks[0]]+'ms'}
+function pingVal(s){
+  if(!s.ping_results)return '—';
+  var ks=Object.keys(s.ping_results);if(!ks.length)return '—';
+  var v=s.ping_results[ks[0]];
+  if(v<0)return '<span style="color:var(--danger)">不可达</span>';
+  return v+'ms';
+}
 function visibleIds(){
   var q=S.search.toLowerCase().trim();
   return Object.keys(S.nodes).filter(function(id){
@@ -1202,7 +1208,7 @@ function renderTargetsTable(){
       '<td class="name"><div style="cursor:pointer" onclick="showTargetDetail(\''+escJs(h.target)+'\')">'+esc(h.alias||h.target)+'</div><div class="card-sub mono" style="font-size:10px">'+esc(h.target)+'</div></td>'+
       '<td><span class="badge neutral">'+h.type.toUpperCase()+'</span></td>'+
       '<td>'+(h.group?'<span class="badge brand">'+esc(h.group)+'</span>':'—')+'</td>'+
-      '<td>'+st+' <span class="card-sub">'+h.nodes_up+'/'+nodes+'</span></td>'+
+      '<td>'+st+' <span class="card-sub">'+h.nodes_up+'/'+nodes+'</span>'+(h.nodes_down?'<span class="card-sub" style="color:var(--danger)"> '+h.nodes_down+' 不可达</span>':'')+'</td>'+
       '<td class="mono" style="color:'+rc+';font-weight:700">'+rate+'</td>'+
       '<td class="mono">'+(h.avg_delay?one(h.avg_delay)+' / '+one(h.p95_delay)+' ms':'—')+'</td>'+
       '<td class="mono">'+h.samples+'</td>'+
@@ -1546,6 +1552,7 @@ function alertPanelHTML(){return ''+
 '<div class="field-row"><div class="field-row-main">启用告警引擎<small>总开关，关闭后不再产生通知与记录</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="rEnabled"><span class="track"></span></label></div></div>'+
 '<div class="field-row"><div class="field-row-main">节点离线告警<small>失联超过判定时长即告警，恢复时推送通知</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="rOffline"><span class="track"></span></label><input class="input" id="rOfflineSec" type="number" min="15"><span class="field-unit">秒</span></div></div>'+
 '<div class="field-row"><div class="field-row-main">重复提醒间隔<small>0 = 仅在状态变化时通知一次</small></div><div class="field-row-ctl"><input class="input" id="rCooldown" type="number" min="0"><span class="field-unit">分钟</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">监控目标不可达告警<small>基于真实探测的连续失败次数，恢复时自动通知</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="rTargetDown"><span class="track"></span></label><input class="input" id="rTargetFails" type="number" min="1" max="20"><span class="field-unit">次</span></div></div>'+
 '</div></div>'+
 '<div class="section-title" style="margin-top:16px">资源阈值 <span class="card-sub">填 0 关闭该项</span></div>'+
 '<div class="card"><div class="card-body">'+
@@ -1569,13 +1576,13 @@ function alertPanelHTML(){return ''+
 function loadAlertRules(){
   fetch('/api/settings/alert/rules').then(function(r){return r.json()}).then(function(d){
     $('rEnabled').checked=!!d.enabled;$('rOffline').checked=!!d.offline;$('rOfflineSec').value=d.offline_sec||30;
-    $('rCooldown').value=d.cooldown_min||0;$('rCpu').value=d.cpu||0;$('rMem').value=d.mem||0;$('rDisk').value=d.disk||0;$('rKeep').value=d.keep_days||30;
+    $('rCooldown').value=d.cooldown_min||0;$('rTargetDown').checked=!!d.target_down;$('rTargetFails').value=d.target_fails||3;$('rCpu').value=d.cpu||0;$('rMem').value=d.mem||0;$('rDisk').value=d.disk||0;$('rKeep').value=d.keep_days||30;
     $('chTgToken').value=CFG.tgToken;$('chTgChat').value=CFG.tgChat;$('chWhUrl').value=CFG.webhookUrl;$('chWhFmt').value=CFG.webhookFormat||'generic';
   }).catch(function(){});
 }
 function saveRules(){
   post('/api/settings/alert/rules',{enabled:$('rEnabled').checked?1:0,offline:$('rOffline').checked?1:0,
-    offline_sec:$('rOfflineSec').value,cooldown_min:$('rCooldown').value,cpu:$('rCpu').value,mem:$('rMem').value,
+    offline_sec:$('rOfflineSec').value,cooldown_min:$('rCooldown').value,target_down:$('rTargetDown').checked?1:0,target_fails:$('rTargetFails').value,cpu:$('rCpu').value,mem:$('rMem').value,
     disk:$('rDisk').value,keep_days:$('rKeep').value}).then(check).then(function(){toast('规则已保存','ok');panelLoaded.alert=0;loadPanel('alert',true)}).catch(function(e){toast(e.message,'err')});
 }
 function saveChannels(){

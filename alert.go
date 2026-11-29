@@ -54,6 +54,8 @@ type AlertRule struct {
 	CPU         float64 `json:"cpu"`
 	Mem         float64 `json:"mem"`
 	Disk        float64 `json:"disk"`
+	TargetDown  bool    `json:"target_down"`
+	TargetFails int     `json:"target_fails"`
 	KeepDays    int     `json:"keep_days"`
 }
 
@@ -68,6 +70,8 @@ func alertRuleSnapshot() AlertRule {
 		CPU:         globalConfig.AlertCPU,
 		Mem:         globalConfig.AlertMem,
 		Disk:        globalConfig.AlertDisk,
+		TargetDown:  globalConfig.AlertTargetDown,
+		TargetFails: globalConfig.AlertTargetFails,
 		KeepDays:    globalConfig.AlertKeepDays,
 	}
 }
@@ -145,6 +149,11 @@ func clearNodeAlertState(agentID string) {
 	for _, kind := range []string{"offline", "cpu", "mem", "disk"} {
 		delete(alertStates.m, alertStateKey(agentID, kind))
 	}
+	for key := range alertStates.m {
+		if strings.HasPrefix(key, agentID+"|") && strings.HasSuffix(key, "@target") {
+			delete(alertStates.m, key)
+		}
+	}
 	alertStates.Unlock()
 }
 
@@ -202,6 +211,10 @@ func runAlertScan() {
 	for _, n := range nodes {
 		meta[n.AgentID] = n
 	}
+	globalConfig.RLock()
+	targets := make([]PingTargetConfig, len(globalConfig.PingTargets))
+	copy(targets, globalConfig.PingTargets)
+	globalConfig.RUnlock()
 
 	seen := make(map[string]bool, len(snapshot))
 	scanTime := time.Now()
@@ -252,6 +265,7 @@ func runAlertScan() {
 		checkThreshold(s.AgentID, display, "cpu", "CPU 使用率", s.CPUUsage, rule.CPU, rule.CooldownMin)
 		checkThreshold(s.AgentID, display, "mem", "内存使用率", s.MemUsedPercent, rule.Mem, rule.CooldownMin)
 		checkThreshold(s.AgentID, display, "disk", "磁盘使用率", s.DiskUsedPercent, rule.Disk, rule.CooldownMin)
+		checkTargets(s.AgentID, display, s.PingResults, rule, targets)
 	}
 
 	// 清理已经不在缓存里的节点的状态（比如节点被删除后重启过面板）
@@ -267,6 +281,43 @@ func runAlertScan() {
 		}
 	}
 	alertStates.Unlock()
+}
+
+// checkTargets 检查每个监控目标的连续失败次数，触发/解除目标告警。
+// 每条规则用 agentID|@target@target 作为状态 key，与 CPU/内存等规则互不干扰。
+func checkTargets(agentID, display string, results map[string]int64, rule AlertRule, targets []PingTargetConfig) {
+	if !rule.TargetDown {
+		return
+	}
+	threshold := rule.TargetFails
+	if threshold <= 0 {
+		threshold = 3
+	}
+	aliases := make(map[string]string, len(targets))
+	for _, t := range targets {
+		if t.Alias != "" {
+			aliases[t.Target] = t.Alias
+		}
+	}
+	for target, v := range results {
+		name := target
+		if a := aliases[target]; a != "" {
+			name = a
+		}
+		key := "@" + target + "@target"
+		fails := 0
+		if v < 0 {
+			fails = consecutiveFails(agentID, target)
+		}
+		if fails >= threshold {
+			fireAlert(agentID, display, key, "warning",
+				fmt.Sprintf("🎯 监控目标不可达\n节点：%s\n目标：%s\n地址：%s\n连续失败：%d 次",
+					display, name, target, fails), rule.CooldownMin)
+		} else {
+			resolveAlert(agentID, display, key,
+				fmt.Sprintf("✅ 监控目标恢复\n节点：%s\n目标：%s", display, name))
+		}
+	}
 }
 
 // checkThreshold 单条阈值规则。limit <= 0 视为关闭该规则。
@@ -449,8 +500,10 @@ func registerAlertRoutes(auth *gin.RouterGroup) {
 		mem, err4 := strconv.ParseFloat(c.PostForm("mem"), 64)
 		disk, err5 := strconv.ParseFloat(c.PostForm("disk"), 64)
 		keepDays, err6 := strconv.Atoi(c.PostForm("keep_days"))
+		targetDown := c.PostForm("target_down") == "1"
+		targetFails, err7 := strconv.Atoi(c.DefaultPostForm("target_fails", "3"))
 
-		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil {
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil || err7 != nil {
 			c.String(400, "参数格式不正确")
 			return
 		}
@@ -473,6 +526,10 @@ func registerAlertRoutes(auth *gin.RouterGroup) {
 			c.String(400, "告警历史保留天数需在 1 ~ 3650 天之间")
 			return
 		}
+		if targetFails < 1 || targetFails > 20 {
+			c.String(400, "目标连续失败次数需在 1 ~ 20 之间")
+			return
+		}
 
 		saveConfig("alert_enabled", strconv.FormatBool(enabled))
 		saveConfig("alert_offline", strconv.FormatBool(offline))
@@ -481,6 +538,8 @@ func registerAlertRoutes(auth *gin.RouterGroup) {
 		saveConfig("alert_cpu", strconv.FormatFloat(cpu, 'f', -1, 64))
 		saveConfig("alert_mem", strconv.FormatFloat(mem, 'f', -1, 64))
 		saveConfig("alert_disk", strconv.FormatFloat(disk, 'f', -1, 64))
+		saveConfig("alert_target_down", strconv.FormatBool(targetDown))
+		saveConfig("alert_target_fails", strconv.Itoa(targetFails))
 		saveConfig("alert_keep_days", strconv.Itoa(keepDays))
 
 		globalConfig.Lock()
@@ -491,12 +550,14 @@ func registerAlertRoutes(auth *gin.RouterGroup) {
 		globalConfig.AlertCPU = cpu
 		globalConfig.AlertMem = mem
 		globalConfig.AlertDisk = disk
+		globalConfig.AlertTargetDown = targetDown
+		globalConfig.AlertTargetFails = targetFails
 		globalConfig.AlertKeepDays = keepDays
 		globalConfig.Unlock()
 
 		audit(c, "alert_rules", "",
-			fmt.Sprintf("告警规则：总开关=%v 离线=%v(%ds) 冷却=%dmin CPU=%.0f%% 内存=%.0f%% 磁盘=%.0f%%",
-				enabled, offline, offlineSec, cooldown, cpu, mem, disk), true)
+			fmt.Sprintf("告警规则：总开关=%v 离线=%v(%ds) 冷却=%dmin CPU=%.0f%% 内存=%.0f%% 磁盘=%.0f%% 目标=%v(%d次)",
+				enabled, offline, offlineSec, cooldown, cpu, mem, disk, targetDown, targetFails), true)
 		c.Status(200)
 	})
 

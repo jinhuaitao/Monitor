@@ -256,3 +256,41 @@ func TestShouldRecordPingDedup(t *testing.T) {
 		t.Error("不同节点应独立记录")
 	}
 }
+
+func TestConsecutiveFails(t *testing.T) {
+	targetConsecutiveFails.Lock()
+	targetConsecutiveFails.m = make(map[string]int)
+	targetConsecutiveFails.Unlock()
+
+	if got := consecutiveFails("a", "8.8.8.8"); got != 0 {
+		t.Errorf("初始应为 0, got %d", got)
+	}
+	// 直接模拟采样更新（recordPingSample 需要 db，这里测计数本身）
+	k := pingKey("a", "8.8.8.8")
+	for i := 1; i <= 3; i++ {
+		targetConsecutiveFails.Lock()
+		targetConsecutiveFails.m[k]++
+		targetConsecutiveFails.Unlock()
+		if got := consecutiveFails("a", "8.8.8.8"); got != i {
+			t.Errorf("第 %d 次失败应为 %d, got %d", i, i, got)
+		}
+	}
+	if got := consecutiveFails("b", "8.8.8.8"); got != 0 {
+		t.Errorf("不同节点应独立计数, got %d", got)
+	}
+	targetConsecutiveFails.Lock()
+	delete(targetConsecutiveFails.m, k)
+	targetConsecutiveFails.Unlock()
+	if got := consecutiveFails("a", "8.8.8.8"); got != 0 {
+		t.Errorf("成功后应清零, got %d", got)
+	}
+}
+
+func TestNormalizePingTargetTimeoutBounds(t *testing.T) {
+	for _, tc := range []struct{ in, want int }{{0, 2}, {-1, 2}, {31, 2}, {5, 5}, {30, 30}} {
+		got := normalizePingTarget(PingTargetConfig{Target: "1.1.1.1", Timeout: tc.in}).Timeout
+		if got != tc.want {
+			t.Errorf("normalize timeout %d = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}

@@ -31,6 +31,20 @@ var pingSampleAt = struct {
 
 func pingKey(agentID, target string) string { return agentID + "|" + target }
 
+// targetConsecutiveFails 每个 (节点, 目标) 的连续失败次数。
+// 只在去重后的真实探测时更新 —— 5 秒一次的心跳重复上报不会让计数虚高。
+var targetConsecutiveFails = struct {
+	sync.RWMutex
+	m map[string]int
+}{m: make(map[string]int)}
+
+func consecutiveFails(agentID, target string) int {
+	targetConsecutiveFails.RLock()
+	defer targetConsecutiveFails.RUnlock()
+	return targetConsecutiveFails.m[pingKey(agentID, target)]
+}
+
+
 func shouldRecordPing(agentID, target string) bool {
 	k := pingKey(agentID, target)
 	pingSampleAt.Lock()
@@ -56,15 +70,29 @@ func recordPingSample(agentID, target string, delay int64) {
 		return
 	}
 	now := time.Now()
+	k := pingKey(agentID, target)
 	if delay > 0 {
 		db.Create(&MonitorHistory{AgentID: agentID, Type: "ping", Target: target, Value: float64(delay), CreatedAt: now})
+		targetConsecutiveFails.Lock()
+		delete(targetConsecutiveFails.m, k)
+		targetConsecutiveFails.Unlock()
 	} else {
 		// 失败样本：Value=1。成功不写这条，因此成功率 = ping数/(ping数+ping_fail数)
 		db.Create(&MonitorHistory{AgentID: agentID, Type: "ping_fail", Target: target, Value: 1, CreatedAt: now})
+		targetConsecutiveFails.Lock()
+		targetConsecutiveFails.m[k]++
+		targetConsecutiveFails.Unlock()
 	}
 }
 
 func clearNodePingState(agentID string) {
+	targetConsecutiveFails.Lock()
+	for k := range targetConsecutiveFails.m {
+		if strings.HasPrefix(k, agentID+"|") {
+			delete(targetConsecutiveFails.m, k)
+		}
+	}
+	targetConsecutiveFails.Unlock()
 	pingSampleAt.Lock()
 	for k := range pingSampleAt.m {
 		if strings.HasPrefix(k, agentID+"|") {

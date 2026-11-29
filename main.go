@@ -138,6 +138,8 @@ var (
 		AlertCPU         float64
 		AlertMem         float64
 		AlertDisk        float64
+		AlertTargetDown  bool // 目标连续失败告警
+		AlertTargetFails int  // 连续失败次数阈值
 		AlertKeepDays    int
 		// === 数据保留 ===
 		HistoryKeepHours int
@@ -1288,6 +1290,8 @@ func loadGlobalConfig() {
 	globalConfig.AlertCPU = 90
 	globalConfig.AlertMem = 90
 	globalConfig.AlertDisk = 90
+	globalConfig.AlertTargetDown = true
+	globalConfig.AlertTargetFails = 3
 	globalConfig.AlertKeepDays = 30
 	globalConfig.HistoryKeepHours = 24
 	globalConfig.AuditKeepDays = 90
@@ -1351,6 +1355,10 @@ func loadGlobalConfig() {
 			globalConfig.AlertMem, _ = strconv.ParseFloat(c.Value, 64)
 		case "alert_disk":
 			globalConfig.AlertDisk, _ = strconv.ParseFloat(c.Value, 64)
+		case "alert_target_down":
+			globalConfig.AlertTargetDown, _ = strconv.ParseBool(c.Value)
+		case "alert_target_fails":
+			globalConfig.AlertTargetFails, _ = strconv.Atoi(c.Value)
 		case "alert_keep_days":
 			globalConfig.AlertKeepDays, _ = strconv.Atoi(c.Value)
 		// === 数据保留 ===
@@ -1393,6 +1401,8 @@ func loadGlobalConfig() {
 		"alert_cpu":          strconv.FormatFloat(globalConfig.AlertCPU, 'f', -1, 64),
 		"alert_mem":          strconv.FormatFloat(globalConfig.AlertMem, 'f', -1, 64),
 		"alert_disk":         strconv.FormatFloat(globalConfig.AlertDisk, 'f', -1, 64),
+		"alert_target_down":  strconv.FormatBool(globalConfig.AlertTargetDown),
+		"alert_target_fails": strconv.Itoa(globalConfig.AlertTargetFails),
 		"alert_keep_days":    strconv.Itoa(globalConfig.AlertKeepDays),
 		"history_keep_hours": strconv.Itoa(globalConfig.HistoryKeepHours),
 		"audit_keep_days":    strconv.Itoa(globalConfig.AuditKeepDays),
@@ -1647,7 +1657,7 @@ func runAgent(server, token, id string) {
 
 	var lastIn, lastOut uint64
 	var lastTime time.Time
-	currentTargets := []PingTargetConfig{{Target: "8.8.8.8:53"}}
+	currentTargets := []PingTargetConfig{{Target: "8.8.8.8:53", Alias: "Google DNS", Type: "tcp", Enabled: true, Timeout: 2}}
 
 	// Ping 频率控制变量
 	const pingInterval = 20 * time.Second
@@ -1708,19 +1718,25 @@ func runAgent(server, token, id string) {
 			var mu sync.Mutex
 
 			for _, t := range currentTargets {
+				if !t.Enabled {
+					continue // 停用的目标不发起探测
+				}
 				wg.Add(1)
-				go func(target string) {
+				go func(target, kind string, timeoutSec int) {
 					defer wg.Done()
 					var ms int64
-					// 区分 TCP Ping (带冒号) 和 ICMP Ping
-					if strings.Contains(target, ":") {
+					if timeoutSec <= 0 || timeoutSec > 30 {
+						timeoutSec = 2
+					}
+					// 服务端配置优先，其次按 target 形态推断
+					if kind == "tcp" || (!kindIsICMP(kind) && strings.Contains(target, ":")) {
 						start := time.Now()
-						if conn, err := net.DialTimeout("tcp", target, 2*time.Second); err == nil {
+						if conn, err := net.DialTimeout("tcp", target, time.Duration(timeoutSec)*time.Second); err == nil {
 							ms = time.Since(start).Milliseconds()
 							conn.Close()
 						}
 					} else {
-						ms = execPing(target)
+						ms = execPing(target, timeoutSec)
 					}
 					// 失败也要上报（-1），否则面板分不清「目标不可达」和「根本没测」
 					if ms <= 0 {
@@ -1729,7 +1745,7 @@ func runAgent(server, token, id string) {
 					mu.Lock()
 					tempResults[target] = ms
 					mu.Unlock()
-				}(t.Target)
+				}(t.Target, t.Type, t.Timeout)
 			}
 			wg.Wait()
 
@@ -1768,7 +1784,8 @@ func runAgent(server, token, id string) {
 					uninstallAgent()
 					return
 				}
-				if len(serverResp.PingTargets) > 0 {
+				// nil 表示响应未携带该字段（兼容老服务端）；空数组表示「清空所有目标」
+				if serverResp.PingTargets != nil {
 					newStr, _ := json.Marshal(serverResp.PingTargets)
 					oldStr, _ := json.Marshal(currentTargets)
 					if string(newStr) != string(oldStr) {
@@ -1848,12 +1865,24 @@ func uninstallAgent() {
 	os.Exit(0)
 }
 
-func execPing(ip string) int64 {
+// execPing 执行一次 ICMP 探测。
+// 各平台的超时参数不同：Windows 用 -w 毫秒；Linux 用 -W 秒；
+// macOS/BSD 的 -W 是 deadline（毫秒），必须用 -t 指定等待秒数 ——
+// 早期统一用 -W 1 在 macOS 上等于 1 毫秒，几乎必然超时。
+func kindIsICMP(k string) bool { return k == "icmp" }
+
+func execPing(ip string, timeoutSec int) int64 {
+	if timeoutSec <= 0 || timeoutSec > 30 {
+		timeoutSec = 2
+	}
 	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.Command("ping", "-n", "1", "-w", "1000", ip)
-	} else {
-		cmd = exec.Command("ping", "-c", "1", "-W", "1", ip)
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("ping", "-n", "1", "-w", strconv.Itoa(timeoutSec*1000), ip)
+	case "darwin", "freebsd", "openbsd", "netbsd":
+		cmd = exec.Command("ping", "-c", "1", "-t", strconv.Itoa(timeoutSec), ip)
+	default:
+		cmd = exec.Command("ping", "-c", "1", "-W", strconv.Itoa(timeoutSec), ip)
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
