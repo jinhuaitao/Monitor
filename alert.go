@@ -56,6 +56,7 @@ type AlertRule struct {
 	Disk        float64 `json:"disk"`
 	TargetDown  bool    `json:"target_down"`
 	TargetFails int     `json:"target_fails"`
+	Load        float64 `json:"load"`
 	KeepDays    int     `json:"keep_days"`
 }
 
@@ -72,6 +73,7 @@ func alertRuleSnapshot() AlertRule {
 		Disk:        globalConfig.AlertDisk,
 		TargetDown:  globalConfig.AlertTargetDown,
 		TargetFails: globalConfig.AlertTargetFails,
+		Load:        globalConfig.AlertLoad,
 		KeepDays:    globalConfig.AlertKeepDays,
 	}
 }
@@ -289,6 +291,7 @@ func runAlertScan() {
 		checkThreshold(s.AgentID, display, "mem", "内存使用率", s.MemUsedPercent, rule.Mem, rule.CooldownMin)
 		checkThreshold(s.AgentID, display, "disk", "磁盘使用率", s.DiskUsedPercent, rule.Disk, rule.CooldownMin)
 		checkTargets(s.AgentID, display, s.PingResults, rule, targets)
+		checkLoad(s.AgentID, display, s.Load1, s.CPUCores, rule)
 	}
 
 	// 清理已经不在缓存里的节点的状态（比如节点被删除后重启过面板）
@@ -340,6 +343,29 @@ func checkTargets(agentID, display string, results map[string]int64, rule AlertR
 			resolveAlert(agentID, display, key,
 				fmt.Sprintf("✅ 监控目标恢复\n节点：%s\n目标：%s", display, name))
 		}
+	}
+}
+
+// checkLoad 检查系统负载。阈值按「每核负载比」计算：
+// 4 核机器 load1=8 与 1 核机器 load1=2 都属于 200% 负载。
+func checkLoad(agentID, display string, load1 float64, cores int, rule AlertRule) {
+	if rule.Load <= 0 || load1 <= 0 {
+		if rule.Load <= 0 {
+			resolveAlert(agentID, display, "load", "✅ 负载告警规则已关闭")
+		}
+		return
+	}
+	if cores <= 0 {
+		cores = 1
+	}
+	ratio := load1 / float64(cores)
+	if ratio >= rule.Load {
+		fireAlert(agentID, display, "load", "warning",
+			fmt.Sprintf("⚠️ 系统负载过高\n节点：%s\nLoad1：%.2f（%d 核，每核 %.2f）\n阈值：每核 %.2f",
+				display, load1, cores, ratio, rule.Load), rule.CooldownMin)
+	} else {
+		resolveAlert(agentID, display, "load",
+			fmt.Sprintf("✅ 系统负载恢复正常\n节点：%s\nLoad1：%.2f", display, load1))
 	}
 }
 
@@ -525,8 +551,9 @@ func registerAlertRoutes(auth *gin.RouterGroup) {
 		keepDays, err6 := strconv.Atoi(c.PostForm("keep_days"))
 		targetDown := c.PostForm("target_down") == "1"
 		targetFails, err7 := strconv.Atoi(c.DefaultPostForm("target_fails", "3"))
+		loadLimit, err8 := strconv.ParseFloat(c.DefaultPostForm("load", "0"), 64)
 
-		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil || err7 != nil {
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil || err7 != nil || err8 != nil {
 			c.String(400, "参数格式不正确")
 			return
 		}
@@ -549,6 +576,10 @@ func registerAlertRoutes(auth *gin.RouterGroup) {
 			c.String(400, "告警历史保留天数需在 1 ~ 3650 天之间")
 			return
 		}
+		if loadLimit < 0 || loadLimit > 100 {
+			c.String(400, "负载阈值需在 0 ~ 100 之间（0 表示关闭）")
+			return
+		}
 		if targetFails < 1 || targetFails > 20 {
 			c.String(400, "目标连续失败次数需在 1 ~ 20 之间")
 			return
@@ -563,6 +594,7 @@ func registerAlertRoutes(auth *gin.RouterGroup) {
 		saveConfig("alert_disk", strconv.FormatFloat(disk, 'f', -1, 64))
 		saveConfig("alert_target_down", strconv.FormatBool(targetDown))
 		saveConfig("alert_target_fails", strconv.Itoa(targetFails))
+		saveConfig("alert_load", strconv.FormatFloat(loadLimit, 'f', -1, 64))
 		saveConfig("alert_keep_days", strconv.Itoa(keepDays))
 
 		globalConfig.Lock()
@@ -575,6 +607,7 @@ func registerAlertRoutes(auth *gin.RouterGroup) {
 		globalConfig.AlertDisk = disk
 		globalConfig.AlertTargetDown = targetDown
 		globalConfig.AlertTargetFails = targetFails
+		globalConfig.AlertLoad = loadLimit
 		globalConfig.AlertKeepDays = keepDays
 		globalConfig.Unlock()
 

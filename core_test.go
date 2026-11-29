@@ -408,3 +408,38 @@ func TestAlertKeyHelpers(t *testing.T) {
 		t.Errorf("普通告警不应有目标, got %s", got)
 	}
 }
+
+func TestMachineInfoBackwardCompat(t *testing.T) {
+	// 老 Agent 上报不含新字段，反序列化后应为空而不是 panic
+	var s SystemStatus
+	if err := json.Unmarshal([]byte(`{"agent_id":"a","cpu_usage":10}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Hostname != "" || s.Partitions != nil || s.TCPStats != nil {
+		t.Errorf("老报文新字段应为空, got %+v", s)
+	}
+	// 新字段完整上报
+	payload := `{"agent_id":"a","hostname":"node1","load1":2.5,"cpu_cores":4,"process_count":123,
+		"partitions":[{"mount_point":"/","used_pct":55}],"interfaces":[{"name":"eth0"}],"tcp_stats":{"ESTABLISHED":10}}`
+	if err := json.Unmarshal([]byte(payload), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Hostname != "node1" || s.Load1 != 2.5 || len(s.Partitions) != 1 || s.TCPStats["ESTABLISHED"] != 10 {
+		t.Errorf("新字段解析错误: %+v", s)
+	}
+}
+
+func TestLoadRatioLogic(t *testing.T) {
+	// 4 核机器 load1=8 → 每核 2.0；1 核机器 load1=2 → 每核 2.0，应等价
+	cases := []struct{ load1 float64; cores int; want float64 }{
+		{8, 4, 2}, {2, 1, 2}, {1.5, 0, 1.5}, // cores<=0 退化为 1
+	}
+	for _, c := range cases {
+		n := c.cores
+		if n <= 0 { n = 1 }
+		got := round1(c.load1 / float64(n))
+		if got != c.want {
+			t.Errorf("load1=%v cores=%d ratio=%v want %v", c.load1, c.cores, got, c.want)
+		}
+	}
+}

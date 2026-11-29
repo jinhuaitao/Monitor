@@ -788,7 +788,7 @@ function copy(txt){if(navigator.clipboard&&window.isSecureContext){navigator.cli
 function fallbackCopy(txt){var t=document.createElement('textarea');t.value=txt;t.style.position='fixed';t.style.left='-9999px';document.body.appendChild(t);t.focus();t.select();try{document.execCommand('copy');toast('📋 已复制','ok')}catch(e){toast('复制失败','err')}document.body.removeChild(t)}
 function statusBadge(on){return on?'<span class="badge ok"><i></i>在线</span>':'<span class="badge err"><i></i>离线</span>'}
 function levelBadge(lv){var m={critical:'严重',warning:'警告',info:'恢复'};var k=(lv==='critical'||lv==='warning')?lv:'info';return '<span class="badge '+k+'"><i></i>'+m[lv]+'</span>'}
-function kindName(k){return {offline:'离线',online:'恢复',cpu:'CPU',mem:'内存',disk:'磁盘',target:'目标不可达'}[k]||k||'—'}
+function kindName(k){return {offline:'离线',online:'恢复',cpu:'CPU',mem:'内存',disk:'磁盘',target:'目标不可达',load:'系统负载'}[k]||k||'—'}
 function svgPath(d){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">'+d+'</svg>'}
 
 /* ---------- 主题 / 背景 ---------- */
@@ -1037,19 +1037,55 @@ function openDetail(id){
   $('detailTitle').textContent=flag(s.country_code)+' '+(s.name||id);
   $('detailSub').textContent=id+' · '+(s.arch||'?')+' · '+(s.version||'—');
   var on=online(s),h=health(s);
+  var loadTxt=s.load1!==undefined?one(s.load1)+' / '+one(s.load5)+' / '+one(s.load15):'—';
   var kv=[
     ['状态',statusBadge(on)+' <span class="badge '+(h>=80?'ok':h>=60?'warn':'err')+'">健康 '+h+'</span>'],
-    ['操作系统',esc(s.os||'—')],
+    ['主机名',esc(s.hostname||'—')],
+    ['操作系统',esc(s.os||'—')+(s.os_release?' <span class="card-sub">'+esc(s.os_release)+'</span>':'')],
+    ['内核版本',esc(s.kernel||'—')],
     ['IP 地址',esc(s.ip||'—')],
-    ['CPU 型号',esc(s.cpu_model||'—')],
+    ['CPU',esc(s.cpu_model||'—')+(s.cpu_cores?' <span class="card-sub">'+s.cpu_cores+' 核</span>':'')],
+    ['系统负载',loadTxt+' <span class="card-sub">1m / 5m / 15m</span>'],
+    ['进程数',s.process_count!==undefined?String(s.process_count)+' 个':'—'],
     ['内存',cap(s.mem_total,s.mem_used_percent)],
-    ['磁盘',cap(s.disk_total,s.disk_used_percent)],
+    ['根分区',cap(s.disk_total,s.disk_used_percent)],
     ['运行时长',fmtUptime(s.uptime)],
+    ['Agent 运行',s.agent_up_sec!==undefined?fmtUptime(s.agent_up_sec):'—'],
+    ['时区',esc(s.timezone||'—')],
     ['总流量','↓ '+fmtBytes(s.net_total_in)+' · ↑ '+fmtBytes(s.net_total_out)],
     ['最后心跳',new Date(s.last_update).toLocaleString()],
     ['节点分组',s.group?esc(s.group):'—']
   ];
   var html='<div class="kv">'+kv.map(function(r){return '<div class="k">'+r[0]+'</div><div class="v">'+r[1]+'</div>'}).join('')+'</div>';
+  // 磁盘分区
+  if((s.partitions||[]).length){
+    html+='<div class="divider"></div><div class="section-title">💽 磁盘分区</div><div class="table-wrap"><table class="data"><thead><tr><th>挂载点</th><th>设备</th><th>类型</th><th>总量</th><th>已用</th><th>使用率</th></tr></thead><tbody>';
+    html+=s.partitions.map(function(p){
+      var c=p.used_pct>=90?'var(--danger)':p.used_pct>=75?'var(--warning)':'var(--success)';
+      return '<tr><td class="name">'+esc(p.mount_point)+'</td><td class="mono">'+esc(p.device||'—')+'</td><td class="mono">'+esc(p.fs_type||'—')+'</td>'+
+        '<td class="mono">'+fmtBytes(p.total)+'</td><td class="mono">'+fmtBytes(p.used)+'</td>'+
+        '<td class="mono" style="color:'+c+';font-weight:700">'+one(p.used_pct)+'%</td></tr>';
+    }).join('');
+    html+='</tbody></table></div>';
+  }
+  // 网卡
+  if((s.interfaces||[]).length){
+    html+='<div class="divider"></div><div class="section-title">🌐 网络接口</div><div class="table-wrap"><table class="data"><thead><tr><th>接口</th><th>MAC</th><th>地址</th><th>累计接收</th><th>累计发送</th></tr></thead><tbody>';
+    html+=s.interfaces.map(function(n){
+      return '<tr><td class="name">'+esc(n.name)+'</td><td class="mono">'+esc(n.mac||'—')+'</td>'+
+        '<td class="mono" style="word-break:break-all">'+(n.addresses||[]).map(esc).join('<br>')+'</td>'+
+        '<td class="mono">'+fmtBytes(n.bytes_recv)+'</td><td class="mono">'+fmtBytes(n.bytes_sent)+'</td></tr>';
+    }).join('');
+    html+='</tbody></table></div>';
+  }
+  // TCP 连接
+  if(s.tcp_stats&&Object.keys(s.tcp_stats).length){
+    html+='<div class="divider"></div><div class="section-title">🔌 TCP 连接状态</div><div class="row">';
+    html+=Object.keys(s.tcp_stats).sort(function(a,b){return s.tcp_stats[b]-s.tcp_stats[a]}).map(function(k){
+      return '<span class="badge neutral">'+esc(k)+' <b style="margin-left:5px">'+s.tcp_stats[k]+'</b></span>';
+    }).join('');
+    html+='</div>';
+  }
   // 全部监控目标的当前延迟：早期只显示 ping_results 的第一个键，
   // 配置了多个目标时其余目标根本看不到，且失败样本(-1)会显示成负数
   html+='<div class="divider"></div><div class="section-title">🎯 监控目标延迟 <span class="card-sub" id="detailTargetCount"></span></div>';
@@ -1057,6 +1093,8 @@ function openDetail(id){
   html+='<div class="divider"></div><div class="section-title">历史趋势</div>';
   html+='<div class="card"><div class="card-body"><div class="chart-box sm"><canvas id="dChartCpu"></canvas></div></div></div>';
   html+='<div class="card" style="margin-top:10px"><div class="card-head"><h3 class="card-title">延迟趋势 <span class="card-sub">按目标分线</span></h3></div><div class="card-body"><div class="chart-box sm"><canvas id="dChartPing"></canvas></div></div></div>';
+  html+='<div class="card" style="margin-top:10px"><div class="card-head"><h3 class="card-title">系统负载 <span class="card-sub">1 分钟均值</span></h3></div><div class="card-body"><div class="chart-box sm"><canvas id="dChartLoad"></canvas></div></div></div>';
+  html+='<div class="card" style="margin-top:10px"><div class="card-head"><h3 class="card-title">进程数</h3></div><div class="card-body"><div class="chart-box sm"><canvas id="dChartProcs"></canvas></div></div></div>';
   if(CFG.isAdmin){
     html+='<div class="divider"></div><div class="section-title">管理操作</div><div class="card"><div class="card-body">'+
       '<div class="field-row"><div class="field-row-main">维护模式<small>期间不触发任何告警</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="dMaint" '+(s.maintenance?'checked':'')+' onchange="toggleMeta(\''+esc(id)+'\',\'maintenance\',this.checked)"><span class="track"></span></label></div></div>'+
@@ -1123,6 +1161,14 @@ function loadDetailCharts(id){
     detailCharts.ping=new Chart($('dChartPing').getContext('2d'),{type:'line',
       data:{labels:times.map(function(t){return new Date(t).toLocaleTimeString()}),datasets:ds},
       options:chartOpt(dark)});
+    // 系统负载与进程数
+    var mkSimple=function(list,color,label){
+      var r=(list||[]).slice();
+      return {labels:r.map(function(x){return new Date(x.time).toLocaleTimeString()}),
+        datasets:[{label:label,data:r.map(function(x){return x.val}),borderColor:color,borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:color+'18'}]};
+    };
+    detailCharts.load=new Chart($('dChartLoad').getContext('2d'),{type:'line',data:mkSimple(d.load,'#7c3aed','Load1'),options:chartOpt(dark)});
+    detailCharts.procs=new Chart($('dChartProcs').getContext('2d'),{type:'line',data:mkSimple(d.procs,'#0891b2','进程数'),options:chartOpt(dark)});
   }).catch(function(){});
 }
 function toggleMeta(id,key,val){
@@ -1320,12 +1366,12 @@ function escJs(v){return String(v).replace(/\\/g,'\\\\').replace(/'/g,"\\'").rep
 
 function toggleTarget(target,on){
   var t=S.targets.filter(function(x){return x.target===target})[0];if(!t)return;
-  t.enabled=on;saveTargets().then(function(){loadTargetsFull();toast(on?'目标已启用':'目标已停用','ok')});
+  t.enabled=on;saveTargets().then(function(){toast(on?'目标已启用':'目标已停用','ok')}).catch(function(e){toast('保存失败: '+e.message,'err')});
 }
 function deleteTarget(target){
   askConfirm('删除监控目标','删除后所有 Agent 将不再探测该目标，历史记录保留。',function(){
     S.targets=S.targets.filter(function(x){return x.target!==target});
-    saveTargets().then(function(){loadTargetsFull();toast('已删除','ok')});
+    saveTargets().then(function(){toast('已删除','ok')}).catch(function(e){toast('删除失败: '+e.message,'err')});
   });
 }
 function editTarget(target){
@@ -1350,7 +1396,7 @@ function openTargetDialog(existing){
       timeout:Math.min(30,Math.max(1,+$('tTimeout').value||2)),enabled:true,
       type:addr.indexOf(':')>=0?'tcp':'icmp'};
     if(existing){var i=S.targets.indexOf(existing);S.targets[i]=nt}else{S.targets.push(nt)}
-    saveTargets().then(function(){loadTargetsFull();toast('目标已保存','ok')});
+    saveTargets().then(function(){toast('目标已保存','ok')}).catch(function(e){toast('保存失败: '+e.message,'err')});
   },true,existing?'保存':'添加');
 }
 function applyTemplate(i){var x=TARGET_TEMPLATES[i];$('tAddr').value=x.target;$('tAlias').value=x.alias;$('tGroup').value=x.group}
@@ -1404,7 +1450,7 @@ function importTargets(){
         if(!addr||S.targets.some(function(t){return t.target===addr}))return;
         S.targets.push({target:addr,alias:parts[1]||'',group:parts[3]||'',timeout:Math.min(30,Math.max(1,+parts[4]||2)),enabled:true,type:addr.indexOf(':')>=0?'tcp':'icmp'});added++;
       });
-      if(added){saveTargets().then(function(){loadTargetsFull();toast('导入 '+added+' 个目标','ok')})}else toast('没有新增目标','warn');
+      if(added){saveTargets().then(function(){toast('导入 '+added+' 个目标','ok')}).catch(function(e){toast('导入失败: '+e.message,'err')})}else toast('没有新增目标','warn');
     };r.readAsText(f);
   };inp.click();
 }
@@ -1633,17 +1679,15 @@ function delNode(id){
 }
 
 /* ---------- 监控目标 ---------- */
-function renderTargets(){
-  $('targetList').innerHTML=S.targets.length?S.targets.map(function(t,i){
-    return '<div class="field-row"><div class="field-row-main"><b>'+esc(t.alias||t.target)+'</b>'+(t.alias?' <span class="card-sub">'+esc(t.target)+'</span>':'')+'</div><div class="field-row-ctl"><button class="btn btn-xs btn-danger" onclick="removeTarget('+i+')">删除</button></div></div>';
-  }).join(''):'<div class="empty"><div class="t">暂无监控目标</div></div>';
+// 保存目标配置：后端返回 200 即算成功。
+// 早期这里调用了设置面板里的 renderTargets()，而那个面板已被移除 ——
+// 元素不存在导致 TypeError 被 catch 捕获，明明保存成功却提示「保存失败」。
+function saveTargets(){
+  return postJSON('/api/settings/save_global_targets',S.targets).then(check).then(function(){
+    if(S.view==='targets')loadTargetsFull();
+    return true;
+  });
 }
-function addTarget(){
-  var t=$('newTarget').value.trim(),a=$('newAlias').value.trim();if(!t){toast('请输入目标','warn');return}
-  S.targets.push({target:t,alias:a});saveTargets();$('newTarget').value='';$('newAlias').value='';
-}
-function removeTarget(i){S.targets.splice(i,1);saveTargets()}
-function saveTargets(){postJSON('/api/settings/save_global_targets',S.targets).then(check).then(function(){renderTargets();toast('已保存','ok')}).catch(function(){toast('保存失败','err')})}
 
 /* ---------- 告警设置面板 HTML ---------- */
 function alertPanelHTML(){return ''+
@@ -1659,6 +1703,7 @@ function alertPanelHTML(){return ''+
 '<div class="field-row"><div class="field-row-main">CPU 使用率</div><div class="field-row-ctl"><input class="input" id="rCpu" type="number" min="0" max="100"><span class="field-unit">%</span></div></div>'+
 '<div class="field-row"><div class="field-row-main">内存使用率</div><div class="field-row-ctl"><input class="input" id="rMem" type="number" min="0" max="100"><span class="field-unit">%</span></div></div>'+
 '<div class="field-row"><div class="field-row-main">磁盘使用率</div><div class="field-row-ctl"><input class="input" id="rDisk" type="number" min="0" max="100"><span class="field-unit">%</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">系统负载<small>按每核负载比计算，填 0 关闭</small></div><div class="field-row-ctl"><input class="input" id="rLoad" type="number" min="0" max="100" step="0.1"><span class="field-unit">/核</span></div></div>'+
 '<div class="field-row"><div class="field-row-main">告警历史保留</div><div class="field-row-ctl"><input class="input" id="rKeep" type="number" min="1"><span class="field-unit">天</span></div></div>'+
 '</div></div>'+
 '<div class="section-title" style="margin-top:16px">通知通道 <button class="btn btn-xs" onclick="saveChannels()">保存</button> <button class="btn btn-xs btn-success" onclick="testChannel()">发送测试</button></div>'+
@@ -1676,14 +1721,14 @@ function alertPanelHTML(){return ''+
 function loadAlertRules(){
   fetch('/api/settings/alert/rules').then(function(r){return r.json()}).then(function(d){
     $('rEnabled').checked=!!d.enabled;$('rOffline').checked=!!d.offline;$('rOfflineSec').value=d.offline_sec||30;
-    $('rCooldown').value=d.cooldown_min||0;$('rTargetDown').checked=!!d.target_down;$('rTargetFails').value=d.target_fails||3;$('rCpu').value=d.cpu||0;$('rMem').value=d.mem||0;$('rDisk').value=d.disk||0;$('rKeep').value=d.keep_days||30;
+    $('rCooldown').value=d.cooldown_min||0;$('rTargetDown').checked=!!d.target_down;$('rTargetFails').value=d.target_fails||3;$('rCpu').value=d.cpu||0;$('rMem').value=d.mem||0;$('rDisk').value=d.disk||0;$('rLoad').value=d.load||0;$('rKeep').value=d.keep_days||30;
     $('chTgToken').value=CFG.tgToken;$('chTgChat').value=CFG.tgChat;$('chWhUrl').value=CFG.webhookUrl;$('chWhFmt').value=CFG.webhookFormat||'generic';
   }).catch(function(){});
 }
 function saveRules(){
   post('/api/settings/alert/rules',{enabled:$('rEnabled').checked?1:0,offline:$('rOffline').checked?1:0,
     offline_sec:$('rOfflineSec').value,cooldown_min:$('rCooldown').value,target_down:$('rTargetDown').checked?1:0,target_fails:$('rTargetFails').value,cpu:$('rCpu').value,mem:$('rMem').value,
-    disk:$('rDisk').value,keep_days:$('rKeep').value}).then(check).then(function(){toast('规则已保存','ok');panelLoaded.alert=0;loadPanel('alert',true)}).catch(function(e){toast(e.message,'err')});
+    disk:$('rDisk').value,load:$('rLoad').value,keep_days:$('rKeep').value}).then(check).then(function(){toast('规则已保存','ok');panelLoaded.alert=0;loadPanel('alert',true)}).catch(function(e){toast(e.message,'err')});
 }
 function saveChannels(){
   post('/api/settings/alert',{token:$('chTgToken').value,chat:$('chTgChat').value,webhook:$('chWhUrl').value,format:$('chWhFmt').value}).then(check).then(function(){toast('通道已保存','ok')}).catch(function(e){toast(e.message,'err')});

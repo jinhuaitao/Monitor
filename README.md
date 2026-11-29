@@ -10,6 +10,8 @@ Hub Monitor 是一款基于 Go + Gin + GORM 开发的轻量级、高性能服务
 - **现代化 UI**:内置 Glassmorphism(毛玻璃)风格仪表盘,支持浅色/深色模式自动切换;浏览器可“添加到主屏幕”以 PWA 独立窗口运行。
 - **实时监控**
   - 系统资源:CPU、内存、硬盘使用率
+  - 机器详情:系统负载(1/5/15m)、进程数、各磁盘分区、网卡地址与流量、TCP 连接状态分布、主机名/内核/时区
+  - 负载告警:按每核负载比判定，不同核数机器统一口径
   - 网络流量:实时上传/下载速率、总流量统计
   - 连通性:支持自定义目标(ICMP Ping / TCP Ping)检测网络延迟
 - **一键接入**:服务端自动生成 Agent 安装命令,支持 Linux(Systemd)和 Alpine(OpenRC)一键安装/卸载。Token 存放于 0600 凭据文件而非明文服务文件，Agent 支持 SIGTERM 优雅退出并上报最终心跳。
@@ -32,7 +34,7 @@ Hub Monitor 是一款基于 Go + Gin + GORM 开发的轻量级、高性能服务
 
 | 文件 | 职责 |
 | --- | --- |
-| `main.go` | 主程序、路由、鉴权、密码学、Agent 上报循环 |
+| `main.go` | 主程序、路由、鉴权、密码学、Agent 上报循环与机器信息采集 |
 | `alert.go` | 告警规则引擎、状态机、通知通道 |
 | `admin.go` | 审计、登录限流、账号安全、系统信息、数据管理、后台维护 |
 | `update.go` | 版本检查、面板自更新、客户端批量更新 |
@@ -43,6 +45,7 @@ Hub Monitor 是一款基于 Go + Gin + GORM 开发的轻量级、高性能服务
 | `targets.go` | 目标可用性聚合、失败采样去重写库、分位数、连通性测试 |
 | `probe.go` | 探测原语（ICMP/TCP/HTTP/HTTPS），面板与 Agent 共用 |
 | `silence.go` | 告警静默规则 |
+| `probe.go` | 探测原语（ICMP/TCP/HTTP/HTTPS） |
 | `diagnostics.go` | 系统健康自检 |
 | `pwa.go` | PWA manifest / Service Worker / 运行时图标 |
 | `ui.go` | `go:embed` 加载 `assets/` 下的模板 |

@@ -35,7 +35,9 @@ import (
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/disk"
 	"github.com/shirou/gopsutil/v3/host"
+	"github.com/shirou/gopsutil/v3/load"
 	"github.com/shirou/gopsutil/v3/mem"
+	"github.com/shirou/gopsutil/v3/process"
 	gonet "github.com/shirou/gopsutil/v3/net"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
@@ -156,6 +158,7 @@ var (
 		AlertDisk        float64
 		AlertTargetDown  bool // 目标连续失败告警
 		AlertTargetFails int  // 连续失败次数阈值
+		AlertLoad        float64 // 负载阈值（每核负载比，0=关闭）
 		AlertKeepDays    int
 		// === 数据保留 ===
 		HistoryKeepHours int
@@ -239,6 +242,42 @@ type SystemStatus struct {
 	Group           string             `json:"group"`          // [新增] 节点分组
 	Maintenance     bool               `json:"maintenance"`    // [新增] 维护模式
 	AlertMuted      bool               `json:"alert_muted"`    // [新增] 告警静音
+
+	// === 机器深度信息（老版本 Agent 不上报，字段可缺省） ===
+	Hostname     string             `json:"hostname,omitempty"`
+	Kernel       string             `json:"kernel,omitempty"`
+	OSRelease    string             `json:"os_release,omitempty"`
+	BootTime     uint64             `json:"boot_time,omitempty"`
+	Timezone     string             `json:"timezone,omitempty"`
+	Load1        float64            `json:"load1,omitempty"`
+	Load5        float64            `json:"load5,omitempty"`
+	Load15       float64            `json:"load15,omitempty"`
+	ProcessCount int                `json:"process_count,omitempty"`
+	CPUCores     int                `json:"cpu_cores,omitempty"`
+	Partitions   []DiskPartition    `json:"partitions,omitempty"`
+	Interfaces   []NetworkInterface `json:"interfaces,omitempty"`
+	TCPStats     map[string]uint64  `json:"tcp_stats,omitempty"`
+	AgentUpSec   uint64             `json:"agent_up_sec,omitempty"`
+}
+
+// DiskPartition 磁盘分区使用情况
+type DiskPartition struct {
+	MountPoint string  `json:"mount_point"`
+	Device     string  `json:"device"`
+	FSType     string  `json:"fs_type"`
+	Total      uint64  `json:"total"`
+	Used       uint64  `json:"used"`
+	Free       uint64  `json:"free"`
+	UsedPct    float64 `json:"used_pct"`
+}
+
+// NetworkInterface 网卡信息
+type NetworkInterface struct {
+	Name      string   `json:"name"`
+	MAC       string   `json:"mac"`
+	Addresses []string `json:"addresses"`
+	BytesRecv uint64   `json:"bytes_recv"`
+	BytesSent uint64   `json:"bytes_sent"`
 }
 
 // UpdateCommand 下发给 Agent 的自更新指令
@@ -752,6 +791,13 @@ func runServer(port string) {
 					// 网络速率历史：趋势图需要，早期只存了瞬时值
 					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "net_in", Value: float64(s.NetInSpeed), CreatedAt: now})
 					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "net_out", Value: float64(s.NetOutSpeed), CreatedAt: now})
+					// 负载与进程数：机器容量规划最有用的两条长期曲线
+					if s.Load1 > 0 {
+						db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "load1", Value: s.Load1, CreatedAt: now})
+					}
+					if s.ProcessCount > 0 {
+						db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "procs", Value: float64(s.ProcessCount), CreatedAt: now})
+					}
 					// 心跳到达即在线；离线状态由后台任务补记
 					db.Create(&NodeStatusSample{AgentID: s.AgentID, Online: true, CreatedAt: now})
 				}
@@ -871,11 +917,12 @@ func runServer(port string) {
 
 		api.GET("/history/full", func(c *gin.Context) {
 			id := c.Query("id")
-			var pings, cpus, mems, disks []MonitorHistory
+			var pings, cpus, mems, disks, loads []MonitorHistory
 			db.Where("agent_id = ? AND type = 'ping'", id).Order("created_at desc").Limit(100).Find(&pings)
 			db.Where("agent_id = ? AND type = 'cpu'", id).Order("created_at desc").Limit(50).Find(&cpus)
 			db.Where("agent_id = ? AND type = 'mem'", id).Order("created_at desc").Limit(50).Find(&mems)
 			db.Where("agent_id = ? AND type = 'disk'", id).Order("created_at desc").Limit(50).Find(&disks)
+			db.Where("agent_id = ? AND type IN ?", id, []string{"load1", "procs"}).Order("created_at desc").Limit(100).Find(&loads)
 
 			fmtData := func(list []MonitorHistory) []gin.H {
 				// 初始化空切片，避免无数据时序列化成 null
@@ -886,11 +933,20 @@ func runServer(port string) {
 				return res
 			}
 
+			// 负载与进程数混查后按 type 拆分（同一次查询，少一次库往返）
+			loadData, procData := []gin.H{}, []gin.H{}
+			for _, r := range loads {
+				item := gin.H{"time": r.CreatedAt, "val": r.Value}
+				if r.Type == "load1" {
+					loadData = append([]gin.H{item}, loadData...)
+				} else {
+					procData = append([]gin.H{item}, procData...)
+				}
+			}
 			c.JSON(200, gin.H{
-				"ping": fmtData(pings),
-				"cpu":  fmtData(cpus),
-				"mem":  fmtData(mems),
-				"disk": fmtData(disks),
+				"ping": fmtData(pings), "cpu": fmtData(cpus),
+				"mem": fmtData(mems), "disk": fmtData(disks),
+				"load": loadData, "procs": procData,
 			})
 		})
 
@@ -1419,6 +1475,7 @@ func loadGlobalConfig() {
 	globalConfig.AlertDisk = 90
 	globalConfig.AlertTargetDown = true
 	globalConfig.AlertTargetFails = 3
+	globalConfig.AlertLoad = 0
 	globalConfig.AlertKeepDays = 30
 	globalConfig.HistoryKeepHours = 24
 	globalConfig.AuditKeepDays = 90
@@ -1492,6 +1549,8 @@ func loadGlobalConfig() {
 			globalConfig.AlertTargetDown, _ = strconv.ParseBool(c.Value)
 		case "alert_target_fails":
 			globalConfig.AlertTargetFails, _ = strconv.Atoi(c.Value)
+		case "alert_load":
+			globalConfig.AlertLoad, _ = strconv.ParseFloat(c.Value, 64)
 		case "alert_keep_days":
 			globalConfig.AlertKeepDays, _ = strconv.Atoi(c.Value)
 		// === 数据保留 ===
@@ -1536,6 +1595,7 @@ func loadGlobalConfig() {
 		"alert_disk":         strconv.FormatFloat(globalConfig.AlertDisk, 'f', -1, 64),
 		"alert_target_down":  strconv.FormatBool(globalConfig.AlertTargetDown),
 		"alert_target_fails": strconv.Itoa(globalConfig.AlertTargetFails),
+		"alert_load":         strconv.FormatFloat(globalConfig.AlertLoad, 'f', -1, 64),
 		"alert_keep_days":    strconv.Itoa(globalConfig.AlertKeepDays),
 		"history_keep_hours": strconv.Itoa(globalConfig.HistoryKeepHours),
 		"audit_keep_days":    strconv.Itoa(globalConfig.AuditKeepDays),
@@ -1798,10 +1858,25 @@ func runAgent(server, token, id string) {
 
 	// host.Info() 在无权限或精简容器里可能返回错误，gopsutil 此时给的是 nil 指针，
 	// 直接取字段会 panic —— 而且 Agent 是被守护进程拉起的，崩了只表现为"节点莫名离线"。
-	osInfo := "unknown"
+	osInfo, hostName, kernel, osRelease := "unknown", "", "", ""
+	bootTime := uint64(0)
 	if hostInfo, err := host.Info(); err == nil && hostInfo != nil {
 		osInfo = fmt.Sprintf("%s %s", hostInfo.Platform, hostInfo.PlatformVersion)
+		hostName, kernel, osRelease = hostInfo.Hostname, hostInfo.KernelVersion, hostInfo.OS
+		bootTime = hostInfo.BootTime
 	}
+	// 时区：Zone() 返回时区缩写与相对 UTC 的偏移秒数
+	zoneName, offsetSec := time.Now().Zone()
+	timezone := zoneName
+	if timezone == "" {
+		timezone = "UTC"
+	}
+	timezone += fmt.Sprintf(" (UTC%+d)", offsetSec/3600)
+	cpuCores := 0
+	if n, err := cpu.Counts(true); err == nil {
+		cpuCores = n
+	}
+	agentStart := time.Now()
 
 	// CPU 型号在进程生命周期内不会变，循环外只读一次。
 	// cpu.Info() 要解析 /proc/cpuinfo，塞进 2 秒一次的循环里纯属浪费。
@@ -1820,6 +1895,17 @@ func runAgent(server, token, id string) {
 
 	var latestPingResults = make(map[string]int64) // 缓存 Ping 结果
 	var lastPingTime time.Time                     // 上次 Ping 的时间
+
+	// 机器深度信息：负载/进程/分区/网卡/TCP 都相对昂贵，
+	// 每 60 秒采一次即可，心跳仍是 5 秒；缓存最近一次结果随心跳上报。
+	var latestMachine struct {
+		load1, load5, load15 float64
+		processCount         int
+		partitions           []DiskPartition
+		interfaces           []NetworkInterface
+		tcpStats             map[string]uint64
+	}
+	var lastMachineTime time.Time
 
 	// 自更新：记录失败版本，避免反复重试
 	updateFails := make(map[string]time.Time)
@@ -1896,6 +1982,73 @@ func runAgent(server, token, id string) {
 			lastPingTime = time.Now()
 		}
 
+		// 机器深度信息：60 秒采一次，结果缓存在 latestMachine 随心跳上报
+		if time.Since(lastMachineTime) >= 60*time.Second || lastMachineTime.IsZero() {
+			lastMachineTime = time.Now()
+			if l, err := load.Avg(); err == nil && l != nil {
+				latestMachine.load1, latestMachine.load5, latestMachine.load15 = l.Load1, l.Load5, l.Load15
+			}
+			if pids, err := process.Pids(); err == nil {
+				latestMachine.processCount = len(pids)
+			}
+			// 磁盘分区：跳过伪文件系统，只保留真实挂载点
+			if parts, err := disk.Partitions(false); err == nil {
+				list := make([]DiskPartition, 0, len(parts))
+				for _, pt := range parts {
+					if pt.Fstype == "overlay" || pt.Fstype == "tmpfs" || pt.Fstype == "devtmpfs" ||
+						strings.HasPrefix(pt.Device, "/dev/loop") {
+						continue
+					}
+					du, err := disk.Usage(pt.Mountpoint)
+					if err != nil || du == nil || du.Total == 0 {
+						continue
+					}
+					list = append(list, DiskPartition{
+						MountPoint: pt.Mountpoint, Device: pt.Device, FSType: pt.Fstype,
+						Total: du.Total, Used: du.Used, Free: du.Free, UsedPct: du.UsedPercent,
+					})
+				}
+				latestMachine.partitions = list
+			}
+			// 网卡：地址与累计流量
+			if nets, err := gonet.Interfaces(); err == nil {
+				list := make([]NetworkInterface, 0, len(nets))
+				for _, ni := range nets {
+					if strings.HasPrefix(ni.Name, "lo") || ni.Name == "" {
+						continue
+					}
+					addrs := make([]string, 0, len(ni.Addrs))
+					for _, a := range ni.Addrs {
+						addrs = append(addrs, a.Addr)
+					}
+					list = append(list, NetworkInterface{Name: ni.Name, MAC: ni.HardwareAddr,
+						Addresses: addrs})
+				}
+				latestMachine.interfaces = list
+			}
+			// 网卡累计流量（按接口名汇总进详情）
+			if counters, err := gonet.IOCounters(true); err == nil {
+				byName := make(map[string]NetworkInterface, len(counters))
+				for _, c := range counters {
+					byName[c.Name] = NetworkInterface{Name: c.Name, BytesRecv: c.BytesRecv, BytesSent: c.BytesSent}
+				}
+				for i := range latestMachine.interfaces {
+					if c, ok := byName[latestMachine.interfaces[i].Name]; ok {
+						latestMachine.interfaces[i].BytesRecv = c.BytesRecv
+						latestMachine.interfaces[i].BytesSent = c.BytesSent
+					}
+				}
+			}
+			// TCP 连接按状态统计
+			if conns, err := gonet.Connections("tcp"); err == nil {
+				stats := make(map[string]uint64)
+				for _, c := range conns {
+					stats[c.Status]++
+				}
+				latestMachine.tcpStats = stats
+			}
+		}
+
 		uptime, _ := host.Uptime()
 
 		s := SystemStatus{
@@ -1908,6 +2061,13 @@ func runAgent(server, token, id string) {
 			CPUModel:    cpuModel,       // [新增] CPU 型号，供面板展示硬件规格
 			MemTotal:    memTotal,       // [新增] 物理内存总量
 			DiskTotal:   diskTotal,      // [新增] 根分区总容量
+			Hostname: hostName, Kernel: kernel, OSRelease: osRelease, BootTime: bootTime,
+			Timezone: timezone, CPUCores: cpuCores,
+			Load1: latestMachine.load1, Load5: latestMachine.load5, Load15: latestMachine.load15,
+			ProcessCount: latestMachine.processCount,
+			Partitions: latestMachine.partitions, Interfaces: latestMachine.interfaces,
+			TCPStats: latestMachine.tcpStats,
+			AgentUpSec: uint64(time.Since(agentStart).Seconds()),
 		}
 
 		d, _ := json.Marshal(s)
