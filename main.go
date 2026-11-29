@@ -555,6 +555,9 @@ func runServer(port string) {
 
 	api := r.Group("/api")
 	{
+		// 首页聚合数据：在线率 / 资源水位 / 告警态势（详见 api_extra.go）
+		registerOverviewRoutes(api)
+
 		api.POST("/report", func(c *gin.Context) {
 			globalConfig.RLock()
 			t := globalConfig.Token
@@ -820,6 +823,10 @@ func runServer(port string) {
 			registerAdminRoutes(auth)
 			// 告警规则与告警历史
 			registerAlertRoutes(auth)
+			// 系统健康诊断（详见 diagnostics.go）
+			registerDiagnosticRoutes(auth)
+			// 事件流与告警批量操作（详见 events.go）
+			registerEventRoutes(auth)
 
 			auth.POST("/settings/create_node", func(c *gin.Context) {
 				name := c.PostForm("name")
