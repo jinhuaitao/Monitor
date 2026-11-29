@@ -857,7 +857,14 @@ func runServer(port string) {
 				// 2. 优先读取缓存中的实时数据
 				if v, ok := snapshot[n.AgentID]; ok {
 					if !isAdmin {
+						// 游客可见节点列表与基础指标，但不得暴露任何网络身份信息。
+						// IP 用哨兵值"Hidden"表意；网卡地址/MAC 直接清空，
+						// 早期只改了 IP，游客仍能从 interfaces[].addresses 拿到真实 IP。
 						v.IP = "Hidden"
+						for i := range v.Interfaces {
+							v.Interfaces[i].Addresses = nil
+							v.Interfaces[i].MAC = ""
+						}
 					}
 					// 确保 DB 中的名称同步
 					v.Name = n.Name
@@ -896,6 +903,8 @@ func runServer(port string) {
 					}
 					if !isAdmin {
 						v.PendingUpdate = ""
+						v.IP = "Hidden"
+						v.Interfaces = nil
 					}
 					res[n.AgentID] = v
 				}
