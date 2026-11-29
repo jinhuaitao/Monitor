@@ -120,30 +120,10 @@ function renderNodes(stats) {
   $('gNodes').innerHTML = '<div class="node-grid">' + list.map(function (x) { return nodeCard(x.id, x.s) }).join('') + '</div>';
 }
 
-/* ---------- 资源排行 ---------- */
-function renderRank(stats) {
-  if (!G.guestNodes) return;
-  var list = Object.keys(stats || {}).map(function (id) { return stats[id] })
-    .filter(function (s) { return isOn(s) });
-  var rank = function (key, box, color) {
-    var top = list.slice().sort(function (a, b) { return (b[key] || 0) - (a[key] || 0) }).slice(0, 5);
-    $(box).innerHTML = top.length ? top.map(function (s) {
-      var v = one(s[key] || 0);
-      return '<div class="rank-item"><span class="rk-name">' + flag(s.country_code) + ' ' + esc(s.name || s.agent_id) + '</span>' +
-        '<span class="rk-bar"><i style="width:' + Math.min(100, v) + '%;background:' + color + '"></i></span>' +
-        '<span class="rk-val" style="color:' + color + '">' + v + '%</span></div>';
-    }).join('') : '<div class="guest-empty" style="padding:16px"><div class="s">暂无在线节点</div></div>';
-  };
-  rank('cpu_usage', 'gRankCpu', 'var(--info)');
-  rank('mem_used_percent', 'gRankMem', 'var(--purple)');
-}
-
 /* ---------- 数据加载 ---------- */
 function loadAll() {
   fetch('/api/overview').then(function (r) { return r.json() }).then(renderKpi).catch(function () {});
-  fetch('/api/stats').then(function (r) { return r.json() }).then(function (d) {
-    renderNodes(d); renderRank(d);
-  }).catch(function () {});
+  fetch('/api/stats').then(function (r) { return r.json() }).then(renderNodes).catch(function () {});
 }
 
 loadAll();

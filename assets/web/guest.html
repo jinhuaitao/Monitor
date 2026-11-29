@@ -21,12 +21,6 @@
 .guest-main{max-width:1180px;margin:0 auto;padding:22px 20px 40px}
 .guest-section-title{font-size:14px;font-weight:800;margin:26px 0 12px;display:flex;align-items:center;gap:8px}
 .guest-section-title small{font-weight:600;color:var(--text-3);font-size:11px}
-.rank-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
-.rank-item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;background:var(--surface-2);margin-bottom:8px}
-.rank-item .rk-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:13px}
-.rank-item .rk-bar{height:6px;border-radius:4px;background:var(--surface-2);overflow:hidden;flex:1;max-width:120px}
-.rank-item .rk-bar i{display:block;height:100%;border-radius:4px}
-.rank-item .rk-val{font-family:var(--mono);font-size:12px;font-weight:700;min-width:52px;text-align:right}
 .guest-empty{padding:40px 20px;text-align:center;color:var(--text-3)}
 .guest-empty .ic{font-size:34px;margin-bottom:8px}
 .guest-foot{margin-top:34px;padding-top:16px;border-top:1px solid var(--border);
@@ -57,18 +51,6 @@
   <div class="guest-section-title">🛰️ 节点状态 <small id="gNodeSub"></small></div>
   <div id="gNodes"></div>
 
-  <!-- 资源排行 -->
-  <div class="guest-section-title">📈 资源占用排行 <small>在线节点按使用率排序</small></div>
-  <div class="rank-cols">
-    <div class="card"><div class="card-body">
-      <div class="guest-section-title" style="margin:0 0 10px">⚙️ CPU 使用率 Top</div>
-      <div id="gRankCpu"></div>
-    </div></div>
-    <div class="card"><div class="card-body">
-      <div class="guest-section-title" style="margin:0 0 10px">🧠 内存使用率 Top</div>
-      <div id="gRankMem"></div>
-    </div></div>
-  </div>
   {{ else }}
   <div class="card" style="margin-top:26px"><div class="card-body">
     <div class="guest-empty"><div class="ic">🔒</div>
@@ -80,7 +62,6 @@
 
   <footer class="guest-foot">
     <span>Powered by Hub Monitor · {{ .Version }}</span>
-    <a href="/login" style="color:var(--brand);font-weight:600">管理员登录 →</a>
   </footer>
 </main>
 
