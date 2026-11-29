@@ -5,6 +5,7 @@ package main
 // 版本比较、维护窗口时间判定、健康评分、输入清洗、Token 比较。
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -172,5 +173,86 @@ func TestShortHashAndHumanSize(t *testing.T) {
 	}
 	if got := humanSize(2048); got != "2.0 KB" {
 		t.Errorf("humanSize 错误: %q", got)
+	}
+}
+
+func TestPingTargetBackwardCompat(t *testing.T) {
+	// 老配置只有 target / alias：必须自动补 Enabled=true、Timeout=2、推断类型
+	var old PingTargetConfig
+	if err := json.Unmarshal([]byte(`{"target":"8.8.8.8","alias":"Google"}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if !old.Enabled {
+		t.Error("老配置应默认启用")
+	}
+	if old.Timeout != 2 {
+		t.Errorf("老配置超时应为 2, got %d", old.Timeout)
+	}
+	if n := normalizePingTarget(old); n.Type != "icmp" {
+		t.Errorf("无冒号目标应推断为 icmp, got %s", n.Type)
+	}
+
+	// 新配置显式 false / 自定义超时必须被尊重
+	var neo PingTargetConfig
+	if err := json.Unmarshal([]byte(`{"target":"1.1.1.1:53","alias":"CF","enabled":false,"timeout":5}`), &neo); err != nil {
+		t.Fatal(err)
+	}
+	if neo.Enabled {
+		t.Error("显式 enabled=false 不应被覆盖")
+	}
+	if neo.Timeout != 5 {
+		t.Errorf("显式 timeout 应保留, got %d", neo.Timeout)
+	}
+	if n := normalizePingTarget(neo); n.Type != "tcp" {
+		t.Errorf("带冒号目标应推断为 tcp, got %s", n.Type)
+	}
+}
+
+func TestNormalizePingTarget(t *testing.T) {
+	in := PingTargetConfig{Target: "  1.1.1.1  ", Alias: "  DNS ", Timeout: 99}
+	out := normalizePingTarget(in)
+	if out.Target != "1.1.1.1" || out.Alias != "DNS" {
+		t.Errorf("应清洗空白, got %q %q", out.Target, out.Alias)
+	}
+	if out.Timeout != 2 {
+		t.Errorf("非法超时应回落到 2, got %d", out.Timeout)
+	}
+	if out.Type != "icmp" {
+		t.Errorf("默认应为 icmp, got %s", out.Type)
+	}
+}
+
+func TestPercentile(t *testing.T) {
+	sorted := []float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+	if got := percentile(sorted, 50); got != 5.5 {
+		t.Errorf("P50 应为 5.5, got %v", got)
+	}
+	if got := percentile(sorted, 95); got < 9.5 || got > 9.6 {
+		t.Errorf("P95 应约 9.55, got %v", got)
+	}
+	if got := percentile(nil, 95); got != 0 {
+		t.Errorf("空样本应返回 0, got %v", got)
+	}
+	if got := percentile([]float64{7}, 95); got != 7 {
+		t.Errorf("单样本应返回自身, got %v", got)
+	}
+}
+
+func TestShouldRecordPingDedup(t *testing.T) {
+	a, b := "agent-a", "8.8.8.8"
+	pingSampleAt.Lock()
+	pingSampleAt.m = make(map[string]time.Time)
+	pingSampleAt.Unlock()
+	if !shouldRecordPing(a, b) {
+		t.Error("首次应允许记录")
+	}
+	if shouldRecordPing(a, b) {
+		t.Error("15 秒内的重复心跳不应记录")
+	}
+	if !shouldRecordPing(a, "1.1.1.1") {
+		t.Error("不同目标应独立记录")
+	}
+	if !shouldRecordPing("agent-b", b) {
+		t.Error("不同节点应独立记录")
 	}
 }

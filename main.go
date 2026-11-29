@@ -47,8 +47,55 @@ import (
 // ================= 全局配置 =================
 
 type PingTargetConfig struct {
-	Target string `json:"target"`
-	Alias  string `json:"alias"`
+	Target  string `json:"target"`
+	Alias   string `json:"alias"`
+	Enabled bool   `json:"enabled"` // 默认 true，老配置反序列化时自动补齐
+	Type    string `json:"type"`    // icmp / tcp（由 target 是否带冒号推断）
+	Group   string `json:"group"`   // 目标分组，便于归类
+	Timeout int    `json:"timeout"` // 单次探测超时（秒），默认 2
+}
+
+// UnmarshalJSON 兼容老配置：早期只有 target / alias 两个字段，
+// 直接反序列化会让 Enabled=false、Timeout=0，导致升级后全部目标被误判为停用。
+// 用指针字段检测「字段是否真的出现过」，缺失时填默认值。
+func (p *PingTargetConfig) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Target  string `json:"target"`
+		Alias   string `json:"alias"`
+		Enabled *bool  `json:"enabled"`
+		Type    string `json:"type"`
+		Group   string `json:"group"`
+		Timeout *int   `json:"timeout"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	p.Target, p.Alias = raw.Target, raw.Alias
+	p.Type, p.Group = raw.Type, raw.Group
+	p.Enabled = raw.Enabled == nil || *raw.Enabled
+	p.Timeout = 2
+	if raw.Timeout != nil && *raw.Timeout > 0 {
+		p.Timeout = *raw.Timeout
+	}
+	return nil
+}
+
+// normalizePingTarget 归一化单个目标：推断类型、修正超时、清洗文本
+func normalizePingTarget(t PingTargetConfig) PingTargetConfig {
+	t.Target = cleanField(t.Target, 128)
+	t.Alias = cleanField(t.Alias, 32)
+	t.Group = cleanField(t.Group, 32)
+	if t.Timeout <= 0 || t.Timeout > 30 {
+		t.Timeout = 2
+	}
+	if t.Type != "icmp" && t.Type != "tcp" {
+		if strings.Contains(t.Target, ":") {
+			t.Type = "tcp"
+		} else {
+			t.Type = "icmp"
+		}
+	}
+	return t
 }
 
 // dbPath 面板数据库文件位置。放在变量里而不是到处硬编码 "monitor.db"：
@@ -558,6 +605,7 @@ func runServer(port string) {
 		// 首页聚合数据：在线率 / 资源水位 / 告警态势（详见 api_extra.go）
 		registerOverviewRoutes(api)
 		registerAnalyticsRoutes(api)
+		registerTargetRoutes(api)
 
 		api.POST("/report", func(c *gin.Context) {
 			globalConfig.RLock()
@@ -630,10 +678,9 @@ func runServer(port string) {
 					db.Model(&Node{}).Where("agent_id = ?", s.AgentID).Updates(nodeUpdates)
 				}
 
+				// ping 成功与失败都落库；心跳 5s / ping 20s，内部做去重
 				for target, delay := range s.PingResults {
-					if delay > 0 {
-						db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "ping", Target: target, Value: float64(delay), CreatedAt: time.Now()})
-					}
+					recordPingSample(s.AgentID, target, delay)
 				}
 				// 资源历史按节点限频采样（至少间隔 1 分钟）。
 				// 旧实现判断「挂钟秒数 < 5」，同一分钟可能采两次、也可能一次不采，
@@ -835,6 +882,7 @@ func runServer(port string) {
 			// 事件流与告警批量操作（详见 events.go）
 			registerEventRoutes(auth)
 			registerMaintenanceRoutes(auth)
+			registerTargetAuthRoutes(auth)
 
 			auth.POST("/settings/create_node", func(c *gin.Context) {
 				name := c.PostForm("name")
@@ -963,8 +1011,7 @@ func runServer(port string) {
 				if c.ShouldBindJSON(&targets) == nil {
 					// 目标会被拼进 Agent 的 ping 命令，先收敛一下长度与非法字符
 					for i := range targets {
-						targets[i].Target = cleanField(targets[i].Target, 128)
-						targets[i].Alias = cleanField(targets[i].Alias, 32)
+						targets[i] = normalizePingTarget(targets[i])
 					}
 					b, _ := json.Marshal(targets)
 					saveConfig("sys_ping_targets", string(b))
@@ -992,6 +1039,8 @@ func runServer(port string) {
 				cacheMutex.Unlock()
 				clearNodeAlertState(id)
 				clearNodeSampleState(id)
+				clearNodePingState(id)
+				clearNodePingState(id)
 				audit(c, "node_delete", id, "删除节点："+n.Name, true)
 				c.Status(200)
 			})
@@ -1243,7 +1292,10 @@ func loadGlobalConfig() {
 	globalConfig.HistoryKeepHours = 24
 	globalConfig.AuditKeepDays = 90
 	globalConfig.SessionEpoch = ""
-	defaultTargets := []PingTargetConfig{{Target: "8.8.8.8:53", Alias: "Google DNS"}}
+	defaultTargets := []PingTargetConfig{
+		{Target: "8.8.8.8:53", Alias: "Google DNS", Type: "tcp", Enabled: true, Timeout: 2, Group: "公网 DNS"},
+		{Target: "1.1.1.1:53", Alias: "Cloudflare DNS", Type: "tcp", Enabled: true, Timeout: 2, Group: "公网 DNS"},
+	}
 
 	seen := make(map[string]bool, len(cfgs))
 	for _, c := range cfgs {
@@ -1670,12 +1722,13 @@ func runAgent(server, token, id string) {
 					} else {
 						ms = execPing(target)
 					}
-					// 只有成功才记录
-					if ms > 0 {
-						mu.Lock()
-						tempResults[target] = ms
-						mu.Unlock()
+					// 失败也要上报（-1），否则面板分不清「目标不可达」和「根本没测」
+					if ms <= 0 {
+						ms = -1
 					}
+					mu.Lock()
+					tempResults[target] = ms
+					mu.Unlock()
 				}(t.Target)
 			}
 			wg.Wait()
