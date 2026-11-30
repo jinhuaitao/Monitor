@@ -316,6 +316,33 @@ function refreshGroupTree(){
   });
   box.innerHTML=html;
   var gs=$('nodeGroupFilter');if(gs){var h='<option value="">全部分组</option>'+S.groups.map(function(g){return '<option value="'+esc(g)+'"'+(S.group===g?' selected':'')+'>'+esc(g)+'</option>'}).join('');if(gs.dataset.h!==h){gs.dataset.h=h;gs.innerHTML=h}}
+  updateNodePageAction();
+}
+/* 分组视图下，节点页页头按钮由「添加节点」切换为「新建分组」；切回「全部节点」时恢复 */
+function updateNodePageAction(){
+  var btn=$('nodePageAction');if(!btn)return;
+  if(S.group){
+    btn.textContent='＋ 新建分组';
+    btn.removeAttribute('data-goto');btn.removeAttribute('data-panel');
+    btn.onclick=newGroupDialog;
+  }else{
+    btn.textContent='＋ 添加节点';
+    btn.setAttribute('data-goto','settings');btn.setAttribute('data-panel','install');
+    btn.onclick=null;
+  }
+}
+/* 分组视图下的「新建分组」弹窗：复用 groups/create 接口，创建后自动选中新分组 */
+function newGroupDialog(){
+  askConfirm('新建分组','<div class="field"><label>分组名称</label><input class="input" id="ngName" maxlength="32" placeholder="例如：生产环境 / 内网测试"></div>',function(){
+    var name=$('ngName').value.trim();
+    if(!name){toast('请填写分组名称','warn');return false}
+    post('/api/settings/groups/create',{name:name}).then(check).then(function(){
+      toast('分组「'+name+'」已创建','ok');
+      S.group=name; // 创建后自动选中新分组，方便马上分配节点
+      loadStats();panelLoaded.nodes=0;renderGroupMgr();refreshGroupTree();
+    }).catch(function(e){toast(e.message||'创建失败','err')});
+  },true,'创建');
+  var inp=$('ngName');if(inp)setTimeout(function(){inp.focus()},50);
 }
 function updateBulkBar(){
   var bar=$('bulkBar');if(!bar)return;
