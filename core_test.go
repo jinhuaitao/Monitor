@@ -449,3 +449,83 @@ func TestLoadRatioLogic(t *testing.T) {
 		}
 	}
 }
+
+func TestIsIPv6Target(t *testing.T) {
+	cases := []struct {
+		target, typ string
+		want        bool
+	}{
+		{"2606:4700:4700::1111", "icmp", true},
+		{"[2606:4700:4700::1111]:53", "tcp", true},
+		{"2001:db8::1", "", true}, // 裸 IPv6（无端口）按形态推断为 icmp
+		{"8.8.8.8:53", "tcp", false},
+		{"1.1.1.1", "icmp", false},
+		{"https://[2606:4700:4700::1111]/dns-query", "https", true},
+		{"https://cloudflare-dns.com/dns-query", "https", false},
+		{"dns.google", "icmp", false}, // 域名无法静态预判
+	}
+	for _, c := range cases {
+		got := isIPv6Target(normalizePingTarget(PingTargetConfig{Target: c.target, Type: c.typ, Enabled: true}))
+		if got != c.want {
+			t.Errorf("isIPv6Target(%q, %q) = %v want %v", c.target, c.typ, got, c.want)
+		}
+	}
+}
+
+func TestHasGlobalIPv6FromInterfaces(t *testing.T) {
+	cases := []struct {
+		name   string
+		ifaces []NetworkInterface
+		want   bool
+	}{
+		{"无网卡", nil, false},
+		{"仅 IPv4", []NetworkInterface{{Name: "eth0", Addresses: []string{"203.0.113.77/24"}}}, false},
+		{"仅链路本地", []NetworkInterface{{Name: "eth0", Addresses: []string{"fe80::1/64"}}}, false},
+		{"仅环回", []NetworkInterface{{Name: "lo", Addresses: []string{"::1/128"}}}, false},
+		{"仅 ULA 私有段", []NetworkInterface{{Name: "eth0", Addresses: []string{"fd00::1/64"}}}, false},
+		{"有全局 IPv6", []NetworkInterface{{Name: "eth0", Addresses: []string{"203.0.113.77/24", "2408:8207::1234/128"}}}, true},
+		{"混杂地址含全局", []NetworkInterface{{Name: "eth0", Addresses: []string{"fe80::1/64", "2606:4700::6810:84e5/128"}}}, true},
+	}
+	for _, c := range cases {
+		if got := hasGlobalIPv6FromInterfaces(c.ifaces); got != c.want {
+			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestCheckTargetsSkipsIPv6WithoutCapability(t *testing.T) {
+	v6Target := normalizePingTarget(PingTargetConfig{
+		Target: "2606:4700:4700::1111", Alias: "CF IPv6", Type: "icmp", Enabled: true})
+	noV6Ifaces := []NetworkInterface{{Name: "eth0", Addresses: []string{"203.0.113.77/24"}}}
+	rule := AlertRule{TargetDown: true, TargetFails: 1, CooldownMin: 0}
+	key := alertStateKey("v6test-node", "@"+v6Target.Target+"@target")
+
+	// 节点无 IPv6：即使上报了失败样本，也不应触发告警
+	checkTargets("v6test-node", "测试节点",
+		map[string]int64{v6Target.Target: -1}, rule,
+		[]PingTargetConfig{v6Target}, noV6Ifaces)
+
+	alertStates.Lock()
+	e := alertStates.m[key]
+	active := e != nil && e.active
+	alertStates.Unlock()
+	if active {
+		t.Error("无 IPv6 能力的节点不应触发 IPv6 目标告警")
+	}
+
+	// 有 IPv6 能力：失败样本正常告警（先播种连续失败计数，模拟真实上报链路）
+	withV6 := []NetworkInterface{{Name: "eth0", Addresses: []string{"203.0.113.77/24", "2408:8207::1234/128"}}}
+	targetConsecutiveFails.Lock()
+	targetConsecutiveFails.m[pingKey("v6test-node", v6Target.Target)] = 1
+	targetConsecutiveFails.Unlock()
+	checkTargets("v6test-node", "测试节点",
+		map[string]int64{v6Target.Target: -1}, rule,
+		[]PingTargetConfig{v6Target}, withV6)
+	alertStates.Lock()
+	e = alertStates.m[key]
+	active = e != nil && e.active
+	alertStates.Unlock()
+	if !active {
+		t.Error("有 IPv6 能力的节点失败样本应正常触发告警")
+	}
+}

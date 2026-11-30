@@ -208,6 +208,12 @@ func runAgent(server, token, id string) {
 				if !t.Enabled {
 					continue // 停用的目标不发起探测
 				}
+				// 本机无公网 IPv6 时自动跳过 IPv6 目标：
+				// 探测必败只会制造丢包样本与「目标不可达」误报。
+				// 能力结果缓存 10 分钟，IPv6 后续接入会自动恢复监控。
+				if isIPv6Target(t) && !agentHasGlobalIPv6() {
+					continue
+				}
 				wg.Add(1)
 				go func(t PingTargetConfig) {
 					defer wg.Done()

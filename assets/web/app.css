@@ -17,6 +17,10 @@
   --purple:#7c3aed; --purple-soft:#f5f3ff; --purple-border:#ddd6fe;
   --cyan:#0891b2; --cyan-soft:#ecfeff;
   --r-sm:6px; --r:8px; --r-lg:12px; --r-xl:16px;
+  /* 外观运行时变量（外观设置面板实时调节，JS 写入） */
+  --card-op:1;              /* 卡片不透明度 0.1-1 */
+  --wallpaper-veil:0.72;    /* 壁纸遮罩浓度（亮色主题） */
+  --wallpaper-veil-dark:0.78; /* 壁纸遮罩浓度（暗色主题） */
   --sh-1:0 1px 2px rgba(16,24,40,.05);
   --sh-2:0 4px 12px -2px rgba(16,24,40,.10);
   --sh-3:0 12px 32px -8px rgba(16,24,40,.18);
@@ -53,8 +57,14 @@ a{color:inherit;text-decoration:none}
 
 /* ---------- Background ---------- */
 #bg-layer{position:fixed;inset:0;z-index:-1;background:var(--bg);background-size:cover;background-position:center;transition:filter .3s}
-#bg-layer.wallpaper::after{content:'';position:absolute;inset:0;background:rgba(255,255,255,.72)}
-[data-theme="dark"] #bg-layer.wallpaper::after{background:rgba(11,13,18,.78)}
+#bg-layer.wallpaper::after{content:'';position:absolute;inset:0;background:rgba(255,255,255,var(--wallpaper-veil))}
+[data-theme="dark"] #bg-layer.wallpaper::after{background:rgba(11,13,18,var(--wallpaper-veil-dark))}
+
+/* ---------- 外观设置：强调色色板 ---------- */
+.ap-sw{width:22px;height:22px;border-radius:50%;cursor:pointer;border:2px solid var(--border);
+  box-shadow:inset 0 0 0 2px var(--surface);display:inline-block;transition:transform .12s,border-color .12s}
+.ap-sw:hover{transform:scale(1.15)}
+.ap-sw.on{border-color:var(--text-1);transform:scale(1.15)}
 
 /* ---------- App Shell ---------- */
 .app{display:flex;height:100vh;overflow:hidden}
@@ -131,7 +141,9 @@ a{color:inherit;text-decoration:none}
 .btn-block{width:100%}
 
 /* ---------- Card / Panel ---------- */
-.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--sh-1)}
+/* 卡片背景支持外观面板调节透明度：color-mix 按比例混入透明，
+   露出底层壁纸/背景色；默认 1 = 完全不透明，视觉与原版一致 */
+.card{background:color-mix(in srgb, var(--surface) calc(var(--card-op) * 100%), transparent);border:1px solid var(--border);border-radius:var(--r-lg);box-shadow:var(--sh-1);backdrop-filter:blur(calc((1 - var(--card-op)) * 10px))}
 .card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 16px;border-bottom:1px solid var(--border)}
 .card-title{font-size:13px;font-weight:700;display:flex;align-items:center;gap:8px;margin:0}
 .card-sub{font-size:11px;color:var(--text-3);font-weight:500}

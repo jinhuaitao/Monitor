@@ -42,6 +42,10 @@ var (
 		BgBlur      int
 		CardOpacity float64
 		CardPadding int
+		// 外观扩展：强调色 / 卡片圆角 / 壁纸遮罩浓度
+		AccentColor   string  // 预设色板 key（indigo/blue/green/orange/rose/purple/cyan），空=跟随主题默认
+		CardRadius    int     // 卡片圆角 px（--r-lg）
+		WallpaperVeil float64 // 壁纸模式下的遮罩浓度 0-1（0=用 CSS 内置默认）
 		// ===============
 		PingTargets []PingTargetConfig
 		// === 更新配置 ===
@@ -182,6 +186,9 @@ func loadGlobalConfig() {
 	globalConfig.CardOpacity = 0.9   // 默认值
 	globalConfig.CardPadding = 10    // 默认值
 	globalConfig.SiteTheme = "light" // 默认亮色
+	globalConfig.AccentColor = ""    // 空=跟随主题内置强调色
+	globalConfig.CardRadius = 12
+	globalConfig.WallpaperVeil = 0
 	// 告警规则默认值：离线告警开、资源阈值开，冷却 0 表示「只在状态翻转时通知一次」
 	globalConfig.AlertEnabled = true
 	globalConfig.AlertOffline = true
@@ -234,6 +241,12 @@ func loadGlobalConfig() {
 			globalConfig.CardOpacity, _ = strconv.ParseFloat(c.Value, 64)
 		case "card_padding":
 			globalConfig.CardPadding, _ = strconv.Atoi(c.Value)
+		case "accent_color":
+			globalConfig.AccentColor = c.Value
+		case "card_radius":
+			globalConfig.CardRadius, _ = strconv.Atoi(c.Value)
+		case "wallpaper_veil":
+			globalConfig.WallpaperVeil, _ = strconv.ParseFloat(c.Value, 64)
 		case "sys_ping_targets":
 			json.Unmarshal([]byte(c.Value), &globalConfig.PingTargets)
 		// === 更新模块 ===

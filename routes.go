@@ -750,7 +750,8 @@ func runServer(port string) {
 
 			auth.POST("/settings/theme", func(c *gin.Context) {
 				t := c.PostForm("theme")
-				if t == "dark" || t == "light" {
+				// 三态：light / dark / system（跟随操作系统）
+				if t == "dark" || t == "light" || t == "system" {
 					saveConfig("site_theme", t)
 					globalConfig.Lock()
 					globalConfig.SiteTheme = t
@@ -839,12 +840,18 @@ func runServer(port string) {
 				b := c.PostForm("blur")
 				o := c.PostForm("opacity")
 				p := c.PostForm("padding") // 获取内边距参数
+				ac := c.PostForm("accent") // 强调色预设 key（空=跟随主题默认）
+				r := c.PostForm("radius")  // 卡片圆角 px
+				v := c.PostForm("veil")    // 壁纸遮罩浓度 0-1
 
 				saveConfig("bg_type", t)
 				saveConfig("bg_custom_url", u)
 				saveConfig("bg_blur", b)
 				saveConfig("card_opacity", o)
 				saveConfig("card_padding", p)
+				saveConfig("accent_color", ac)
+				saveConfig("card_radius", r)
+				saveConfig("wallpaper_veil", v)
 
 				globalConfig.Lock()
 				globalConfig.BgType = t
@@ -852,6 +859,9 @@ func runServer(port string) {
 				globalConfig.BgBlur, _ = strconv.Atoi(b)
 				globalConfig.CardOpacity, _ = strconv.ParseFloat(o, 64)
 				globalConfig.CardPadding, _ = strconv.Atoi(p)
+				globalConfig.AccentColor = ac
+				globalConfig.CardRadius, _ = strconv.Atoi(r)
+				globalConfig.WallpaperVeil, _ = strconv.ParseFloat(v, 64)
 				globalConfig.Unlock()
 				c.Status(200)
 			})

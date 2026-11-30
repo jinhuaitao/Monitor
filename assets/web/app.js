@@ -44,11 +44,22 @@ function kindName(k){return {offline:'离线',online:'恢复',cpu:'CPU',mem:'内
 function svgPath(d){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">'+d+'</svg>'}
 
 /* ---------- 主题 / 背景 ---------- */
-function applyTheme(t){document.documentElement.setAttribute('data-theme',t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',t==='dark'?'#0b0d12':'#f7f8fa');renderThemeIcon();applyBackground()}
+/* 主题三态：light / dark / system（跟随操作系统）。
+   THEME_MODE 是用户意图，实际渲染主题由其解析得出 */
+var THEME_MODE='light';
+function getThemeMode(){return THEME_MODE}
+function applyTheme(t){document.documentElement.setAttribute('data-theme',t);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',t==='dark'?'#0b0d12':'#f7f8fa');renderThemeIcon();applyAccent((typeof AP!=='undefined'&&AP)?AP.accent:CFG.accent);applyBackground()}
 function renderThemeIcon(){var b=$('themeBtn');if(!b)return;b.innerHTML=document.documentElement.getAttribute('data-theme')==='dark'
   ? svgPath('<circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M2 12h2M20 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/>')
   : svgPath('<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>')}
-function toggleTheme(){var t=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark';applyTheme(t);localStorage.setItem('hm_theme',t);post('/api/settings/theme',{theme:t}).catch(function(){})}
+function resolveSystemTheme(){applyTheme(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}
+function setThemeMode(mode){
+  THEME_MODE=mode;localStorage.setItem('hm_theme_mode',mode);
+  if(mode==='system')resolveSystemTheme();else applyTheme(mode);
+  apThemeBtns(mode);
+  post('/api/settings/theme',{theme:mode}).catch(function(){});
+}
+function toggleTheme(){var t=document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark';setThemeMode(t)}
 function applyBackground(){var l=$('bg-layer');if(!l)return;l.className='';l.style.backgroundImage='';l.style.filter='blur('+CFG.bgBlur+'px)';
   if(CFG.bgType==='bing'){l.style.backgroundImage='url(/api/bing)';l.classList.add('wallpaper')}
   else if(CFG.bgType==='custom'&&CFG.bgUrl){l.style.backgroundImage='url('+CFG.bgUrl+')';l.classList.add('wallpaper')}}
@@ -1163,25 +1174,102 @@ function backupDB(){var m=$('backupMsg');m.style.display='block';m.textContent='
 function cleanup(mode){var n={expired:'按策略清理监控历史',all:'清空全部监控历史',alerts:'清空告警历史'}[mode];askConfirm(n,'确认执行「'+n+'」？此操作不可撤销，建议先备份。',function(){post('/api/settings/data/cleanup',{mode:mode}).then(check).then(function(r){toast('已删除 '+r.deleted+' 条','ok');loadDataStats()}).catch(function(){})})}
 
 /* ---------- 外观设置面板 ---------- */
+/* 强调色色板：明/暗两套派生变量（与 app.css Design Tokens 同源） */
+var ACCENTS={
+  indigo:{n:'靛蓝',light:['#4f46e5','#4338ca','#eef2ff','#c7d2fe'],dark:['#6366f1','#818cf8','#1e2233','#3730a3']},
+  blue:{n:'蓝',light:['#2563eb','#1d4ed8','#eff6ff','#bfdbfe'],dark:['#60a5fa','#93c5fd','#0c1f3d','#1e3a8a']},
+  green:{n:'翠绿',light:['#059669','#047857','#ecfdf5','#a7f3d0'],dark:['#34d399','#6ee7b7','#052e24','#065f46']},
+  orange:{n:'橙',light:['#ea580c','#c2410c','#fff7ed','#fed7aa'],dark:['#fb923c','#fdba74','#2d1505','#7c2d12']},
+  rose:{n:'玫红',light:['#e11d48','#be123c','#fff1f2','#fecdd3'],dark:['#fb7185','#fda4af','#2d0a10','#881337']},
+  purple:{n:'紫',light:['#7c3aed','#6d28d9','#f5f3ff','#ddd6fe'],dark:['#a78bfa','#c4b5fd','#21143d','#4c1d95']},
+  cyan:{n:'青',light:['#0891b2','#0e7490','#ecfeff','#a5f3fc'],dark:['#22d3ee','#67e8f9','#083344','#155e75']}
+};
+function applyAccent(key){
+  var a=ACCENTS[key];var root=document.documentElement;
+  if(!a){['--brand','--brand-hover','--brand-soft','--brand-border'].forEach(function(v){root.style.removeProperty(v)});return}
+  var set=root.getAttribute('data-theme')==='dark'?a.dark:a.light;
+  var names=['--brand','--brand-hover','--brand-soft','--brand-border'];
+  names.forEach(function(n,i){root.style.setProperty(n,set[i])});
+}
+/* 外观变量统一应用：透明度 / 圆角 / 壁纸遮罩 / 强调色 */
+function applyAppearanceVars(){
+  var root=document.documentElement;
+  var op=typeof AP!=='undefined'&&AP.opacity!==undefined?AP.opacity:(CFG.opacity||1);
+  var rd=typeof AP!=='undefined'&&AP.radius!==undefined?AP.radius:(CFG.radius||12);
+  var vl=typeof AP!=='undefined'&&AP.veil!==undefined?AP.veil:(CFG.veil||0);
+  root.style.setProperty('--card-op',op);
+  root.style.setProperty('--r-lg',rd+'px');
+  root.style.setProperty('--r-xl',(rd+4)+'px');
+  if(vl>0){root.style.setProperty('--wallpaper-veil',vl);root.style.setProperty('--wallpaper-veil-dark',Math.min(1,vl+0.06))}
+  else{root.style.removeProperty('--wallpaper-veil');root.style.removeProperty('--wallpaper-veil-dark')}
+  applyAccent(typeof AP!=='undefined'?AP.accent:CFG.accent);
+}
+/* 运行时外观状态（面板实时预览用；保存后写回 CFG） */
+var AP=null;
 function appearancePanelHTML(){return ''+
 '<div class="card"><div class="card-body">'+
-'<div class="field"><label class="field-label">背景模式</label><select class="input" id="apBgType" onchange="toggleBgCustom()"><option value="default">默认（纯色）</option><option value="bing">Bing 每日壁纸</option><option value="custom">自定义图片 URL</option></select></div>'+
-'<div class="field" id="apBgCustom" style="display:none"><label class="field-label">图片链接</label><input class="input" id="apBgUrl" placeholder="https://…"></div>'+
+'<div class="field"><label class="field-label">主题模式</label><div style="display:flex;gap:6px">'+
+'<button class="btn btn-sm" id="apThLight" onclick="setThemeMode(\'light\')">☀️ 明亮</button>'+
+'<button class="btn btn-sm" id="apThDark" onclick="setThemeMode(\'dark\')">🌙 暗黑</button>'+
+'<button class="btn btn-sm" id="apThSystem" onclick="setThemeMode(\'system\')">🖥️ 跟随系统</button></div></div>'+
+'<div class="field"><label class="field-label">强调色 <span style="font-weight:400;color:var(--text-3)">按钮 / 高亮 / 图表主色调</span></label><div id="apSwatches" style="display:flex;gap:8px;flex-wrap:wrap"></div></div>'+
 '</div></div>'+
 '<div class="card" style="margin-top:10px"><div class="card-body">'+
-'<div class="field"><label class="field-label">背景模糊度 · <span id="apBlurV">0</span>px</label><input type="range" id="apBlur" min="0" max="20" style="width:100%" oninput="$(\'apBlurV\').textContent=this.value"></div>'+
-'<div class="field"><label class="field-label">界面透明度 · <span id="apOpV">0.9</span></label><input type="range" id="apOp" min="0.1" max="1" step="0.05" style="width:100%" oninput="$(\'apOpV\').textContent=this.value"></div>'+
+'<div class="field"><label class="field-label">背景模式</label><select class="input" id="apBgType" onchange="toggleBgCustom();apLive()"><option value="default">默认（纯色）</option><option value="bing">Bing 每日壁纸</option><option value="custom">自定义图片 URL</option></select></div>'+
+'<div class="field" id="apBgCustom" style="display:none"><label class="field-label">图片链接</label><input class="input" id="apBgUrl" placeholder="https://…" oninput="apLive()"></div>'+
+'<div class="field"><label class="field-label">背景模糊度 · <span id="apBlurV">0</span>px</label><input type="range" id="apBlur" min="0" max="20" style="width:100%" oninput="$(\'apBlurV\').textContent=this.value;apLive()"></div>'+
+'<div class="field" id="apVeilRow"><label class="field-label">壁纸遮罩浓度 · <span id="apVeilV">默认</span> <span style="font-weight:400;color:var(--text-3)">越低壁纸越鲜艳，越高文字越清晰</span></label><input type="range" id="apVeil" min="0" max="0.95" step="0.05" style="width:100%" oninput="apLive()"></div>'+
 '</div></div>'+
-'<button class="btn btn-primary btn-sm" style="margin-top:12px" onclick="saveAppearance()">保存并应用</button>';
+'<div class="card" style="margin-top:10px"><div class="card-body">'+
+'<div class="field"><label class="field-label">卡片不透明度 · <span id="apOpV">1</span> <span style="font-weight:400;color:var(--text-3)">配合壁纸可呈现通透毛玻璃效果</span></label><input type="range" id="apOp" min="0.1" max="1" step="0.05" style="width:100%" oninput="$(\'apOpV\').textContent=this.value;apLive()"></div>'+
+'<div class="field"><label class="field-label">卡片圆角 · <span id="apRdV">12</span>px</label><input type="range" id="apRd" min="4" max="24" step="1" style="width:100%" oninput="$(\'apRdV\').textContent=this.value;apLive()"></div>'+
+'</div></div>'+
+'<div class="field-hint" style="margin-top:10px">所有调整均实时预览，点击「保存」后才对其他浏览器会话生效。</div>'+
+'<div style="display:flex;gap:8px;margin-top:8px">'+
+'<button class="btn btn-primary btn-sm" onclick="saveAppearance()">保存并应用</button>'+
+'<button class="btn btn-sm" onclick="resetAppearance()">恢复默认</button></div>';
+}
+function apThemeBtns(mode){['apThLight','apThDark','apThSystem'].forEach(function(id){var b=$(id);if(b)b.classList.toggle('btn-primary',id==='apTh'+(mode==='light'?'Light':mode==='dark'?'Dark':'System'))})}
+function apRenderSwatches(){
+  var box=$('apSwatches');if(!box)return;var cur=AP.accent||'';
+  var html='<span class="ap-sw'+(cur?'':' on')+'" data-k="" title="跟随主题默认" style="background:linear-gradient(135deg,#4f46e5,#6366f1)"></span>';
+  Object.keys(ACCENTS).forEach(function(k){html+='<span class="ap-sw'+(cur===k?' on':'')+'" data-k="'+k+'" title="'+ACCENTS[k].n+'" style="background:'+ACCENTS[k].light[0]+'"></span>'});
+  box.innerHTML=html;
+  box.onclick=function(e){var s=e.target.closest('.ap-sw');if(!s)return;AP.accent=s.getAttribute('data-k')||'';apRenderSwatches();apLive()};
 }
 function syncAppearance(){
-  $('apBgType').value=CFG.bgType;$('apBgUrl').value=CFG.bgUrl;$('apBlur').value=CFG.bgBlur;$('apBlurV').textContent=CFG.bgBlur;
-  $('apOp').value=CFG.opacity;$('apOpV').textContent=CFG.opacity;toggleBgCustom();
+  AP={bgType:CFG.bgType||'default',bgUrl:CFG.bgUrl||'',blur:CFG.bgBlur||0,
+      veil:CFG.veil||0,opacity:CFG.opacity||1,radius:CFG.radius||12,accent:CFG.accent||''};
+  $('apBgType').value=AP.bgType;$('apBgUrl').value=AP.bgUrl;$('apBlur').value=AP.blur;$('apBlurV').textContent=AP.blur;
+  $('apVeil').value=AP.veil;apVeilLabel();
+  $('apOp').value=AP.opacity;$('apOpV').textContent=AP.opacity;
+  $('apRd').value=AP.radius;$('apRdV').textContent=AP.radius;
+  apRenderSwatches();apThemeBtns(getThemeMode());toggleBgCustom();
 }
-function toggleBgCustom(){$('apBgCustom').style.display=$('apBgType').value==='custom'?'':'none'}
+function apVeilLabel(){$('apVeilV').textContent=+$('apVeil').value===0?'默认':$('apVeil').value}
+/* 实时预览：读取面板输入立即应用（未持久化） */
+function apLive(){
+  if(!AP)return;
+  AP.bgType=$('apBgType').value;AP.bgUrl=$('apBgUrl').value.trim();AP.blur=+$('apBlur').value;
+  AP.veil=+$('apVeil').value;apVeilLabel();
+  AP.opacity=+$('apOp').value;AP.radius=+$('apRd').value;
+  CFG.bgType=AP.bgType;CFG.bgUrl=AP.bgUrl;CFG.bgBlur=AP.blur;
+  applyBackground();applyAppearanceVars();
+}
+function toggleBgCustom(){$('apBgCustom').style.display=$('apBgType').value==='custom'?'':'none';$('apVeilRow').style.display=$('apBgType').value==='default'?'none':''}
 function saveAppearance(){
-  var t=$('apBgType').value,u=$('apBgUrl').value,b=$('apBlur').value,o=$('apOp').value;
-  post('/api/settings/appearance',{type:t,url:u,blur:b,opacity:o,padding:CFG.padding}).then(check).then(function(){CFG.bgType=t;CFG.bgUrl=u;CFG.bgBlur=+b;CFG.opacity=+o;applyBackground();toast('外观已保存','ok')}).catch(function(){});
+  post('/api/settings/appearance',{type:AP.bgType,url:AP.bgUrl,blur:AP.blur,opacity:AP.opacity,padding:CFG.padding,
+    accent:AP.accent,radius:AP.radius,veil:AP.veil}).then(check).then(function(){
+    CFG.bgType=AP.bgType;CFG.bgUrl=AP.bgUrl;CFG.bgBlur=AP.blur;CFG.opacity=AP.opacity;CFG.accent=AP.accent;CFG.radius=AP.radius;CFG.veil=AP.veil;
+    applyBackground();applyAppearanceVars();toast('外观已保存','ok')}).catch(function(){});
+}
+function resetAppearance(){
+  askConfirm('恢复默认外观','将重置主题、强调色、背景与卡片样式为默认值，确认继续？',function(){
+    post('/api/settings/appearance',{type:'default',url:'',blur:0,opacity:1,padding:CFG.padding,accent:'',radius:12,veil:0})
+      .then(check).then(function(){
+        CFG.bgType='default';CFG.bgUrl='';CFG.bgBlur=0;CFG.opacity=1;CFG.accent='';CFG.radius=12;CFG.veil=0;
+        syncAppearance();applyBackground();applyAppearanceVars();toast('已恢复默认外观','ok')}).catch(function(){})
+  });
 }
 
 /* ---------- 账号安全面板 ---------- */
@@ -1267,9 +1355,15 @@ function runBulk(){
    初始化
    ============================================================ */
 (function init(){
-  // 主题：服务端配置 > 本地存储 > 系统偏好
-  var t=CFG.theme||localStorage.getItem('hm_theme')||(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
-  applyTheme(t);
+  // 主题三态：服务端配置 > 本地存储 > 跟随系统（默认）
+  var mode=CFG.theme||localStorage.getItem('hm_theme_mode')||'system';
+  THEME_MODE=(mode==='light'||mode==='dark')?mode:'system';
+  if(THEME_MODE==='system')resolveSystemTheme();else applyTheme(THEME_MODE);
+  // 系统主题变化时，处于「跟随系统」模式的会话自动切换
+  try{window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',function(){
+    if(THEME_MODE==='system')resolveSystemTheme()})}catch(e){}
+  // 启动时应用持久化的外观变量（透明度/圆角/遮罩/强调色）
+  applyAppearanceVars();
   // 侧边栏导航
   $('sidebar').addEventListener('click',function(e){
     var b=e.target.closest('.side-link[data-view]');if(!b)return;

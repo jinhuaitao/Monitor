@@ -26,6 +26,9 @@ func dashboardHandler(c *gin.Context) {
 	bgBlur := globalConfig.BgBlur
 	cardOp := globalConfig.CardOpacity
 	cardPad := globalConfig.CardPadding
+	accent := globalConfig.AccentColor
+	cardRadius := globalConfig.CardRadius
+	wallVeil := globalConfig.WallpaperVeil
 	theme := globalConfig.SiteTheme
 	repo := globalConfig.UpdateRepo
 	proxy := globalConfig.UpdateProxy
@@ -61,8 +64,8 @@ func dashboardHandler(c *gin.Context) {
 		// 安装命令模板：前端用它为已有节点生成命令，与后端 installCommand() 同源
 		"InstallTmpl": installCmdTmpl,
 		"BgType":      bgType, "BgCustomURL": bgUrl, "BgBlur": bgBlur, "CardOpacity": cardOp,
-		"CardPadding": cardPad,
-		"Theme":       theme,
+		"CardPadding": cardPad, "Accent": accent, "CardRadius": cardRadius, "WallpaperVeil": wallVeil,
+		"Theme": theme,
 		// === 版本更新 ===
 		"Version": displayVersion(), "UpdateRepo": repo, "UpdateProxy": proxy,
 		"RestartCmd": rCmd, "AgentBundleVersion": bundle,

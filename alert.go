@@ -290,7 +290,7 @@ func runAlertScan() {
 		checkThreshold(s.AgentID, display, "cpu", "CPU 使用率", s.CPUUsage, rule.CPU, rule.CooldownMin)
 		checkThreshold(s.AgentID, display, "mem", "内存使用率", s.MemUsedPercent, rule.Mem, rule.CooldownMin)
 		checkThreshold(s.AgentID, display, "disk", "磁盘使用率", s.DiskUsedPercent, rule.Disk, rule.CooldownMin)
-		checkTargets(s.AgentID, display, s.PingResults, rule, targets)
+		checkTargets(s.AgentID, display, s.PingResults, rule, targets, s.Interfaces)
 		checkLoad(s.AgentID, display, s.Load1, s.CPUCores, rule)
 	}
 
@@ -311,7 +311,11 @@ func runAlertScan() {
 
 // checkTargets 检查每个监控目标的连续失败次数，触发/解除目标告警。
 // 每条规则用 agentID|@target@target 作为状态 key，与 CPU/内存等规则互不干扰。
-func checkTargets(agentID, display string, results map[string]int64, rule AlertRule, targets []PingTargetConfig) {
+//
+// IPv6 自动识别：节点没有公网 IPv6 地址时，IPv6 字面量目标必然探测失败，
+// 跳过其告警判定（Agent 侧也不会上报失败样本），并自动解除既有告警，
+// 一次恢复通知说明原因，避免持续误报。
+func checkTargets(agentID, display string, results map[string]int64, rule AlertRule, targets []PingTargetConfig, ifaces []NetworkInterface) {
 	if !rule.TargetDown {
 		return
 	}
@@ -325,12 +329,36 @@ func checkTargets(agentID, display string, results map[string]int64, rule AlertR
 			aliases[t.Target] = t.Alias
 		}
 	}
+	nodeHasV6 := hasGlobalIPv6FromInterfaces(ifaces)
+
+	// 节点无 IPv6：解除所有 IPv6 目标的既有告警（仅状态从活跃转出时发一条通知）
+	if !nodeHasV6 {
+		for _, t := range targets {
+			t = normalizePingTarget(t)
+			if !t.Enabled || !isIPv6Target(t) {
+				continue
+			}
+			name := t.Target
+			if a := aliases[t.Target]; a != "" {
+				name = a
+			}
+			resolveAlert(agentID, display, "@"+t.Target+"@target",
+				fmt.Sprintf("ℹ️ 监控目标已自动跳过\n节点：%s\n目标：%s\n原因：节点无公网 IPv6 地址，接入后自动恢复监控", display, name))
+		}
+	}
+
 	for target, v := range results {
 		name := target
 		if a := aliases[target]; a != "" {
 			name = a
 		}
 		key := "@" + target + "@target"
+		// 无 IPv6 能力的节点上报的 IPv6 目标结果不参与告警判定（双保险）
+		if !nodeHasV6 {
+			if probeT, ok := findTargetConfig(targets, target); ok && isIPv6Target(probeT) {
+				continue
+			}
+		}
 		fails := 0
 		if v < 0 {
 			fails = consecutiveFails(agentID, target)
@@ -344,6 +372,17 @@ func checkTargets(agentID, display string, results map[string]int64, rule AlertR
 				fmt.Sprintf("✅ 监控目标恢复\n节点：%s\n目标：%s", display, name))
 		}
 	}
+}
+
+// findTargetConfig 按目标地址在配置列表中查找规范化后的配置。
+func findTargetConfig(targets []PingTargetConfig, target string) (PingTargetConfig, bool) {
+	for _, t := range targets {
+		nt := normalizePingTarget(t)
+		if nt.Target == target {
+			return nt, true
+		}
+	}
+	return PingTargetConfig{}, false
 }
 
 // checkLoad 检查系统负载。阈值按「每核负载比」计算：
