@@ -515,15 +515,12 @@ func sendAlert(msg string) int {
 				url.Values{"chat_id": {c}, "text": {m}})
 			if err != nil {
 				log.Printf("[alert] Telegram 推送失败: %v", err)
-				notifyLog("telegram", c, m, "fail", err.Error())
 				return
 			}
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode >= 300 {
-				notifyLog("telegram", c, m, "fail", fmt.Sprintf("HTTP %d", resp.StatusCode))
-			} else {
-				notifyLog("telegram", c, m, "success", "")
+				log.Printf("[alert] Telegram 返回 HTTP %d", resp.StatusCode)
 			}
 		}(token, chat, msg)
 	}
@@ -534,34 +531,29 @@ func sendAlert(msg string) int {
 			body, err := buildWebhookPayload(format, m)
 			if err != nil {
 				log.Printf("[alert] 构造 Webhook 载荷失败: %v", err)
-				notifyLog("webhook", u, m, "fail", err.Error())
 				return
 			}
 			req, err := http.NewRequest("POST", u, bytes.NewReader(body))
 			if err != nil {
 				log.Printf("[alert] Webhook 请求构造失败: %v", err)
-				notifyLog("webhook", u, m, "fail", err.Error())
 				return
 			}
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := alertClient.Do(req)
 			if err != nil {
 				log.Printf("[alert] Webhook 推送失败: %v", err)
-				notifyLog("webhook", u, m, "fail", err.Error())
 				return
 			}
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode >= 300 {
-				notifyLog("webhook", u, m, "fail", fmt.Sprintf("HTTP %d", resp.StatusCode))
-			} else {
-				notifyLog("webhook", u, m, "success", "")
+				log.Printf("[alert] Webhook 返回 HTTP %d", resp.StatusCode)
 			}
 		}(wh, whFormat, msg)
 	}
 
 	// 邮件通道已按需求移除；Telegram / Webhook 为仅有的两个通知通道
-	//（投递结果见 notify.go 的 NotificationLog）
+	//（投递失败只写服务端日志，不再落库）
 
 	return sent
 }

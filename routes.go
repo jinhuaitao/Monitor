@@ -37,10 +37,12 @@ func runServer(port string) {
 		panic(err)
 	}
 
-	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{}, &NodeStatusSample{}, &AlertSilence{}, &NotificationLog{})
-	// 维护窗口功能已下线：旧版本数据库可能残留这张表，启动时删除
-	if err := db.Exec("DROP TABLE IF EXISTS maintenance_windows").Error; err != nil {
-		log.Printf("删除维护窗口表失败: %v", err)
+	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{}, &NodeStatusSample{}, &AlertSilence{})
+	// 维护窗口 / 通知投递日志功能已下线：旧版本数据库可能残留这些表，启动时删除
+	for _, table := range []string{"maintenance_windows", "notification_logs"} {
+		if err := db.Exec("DROP TABLE IF EXISTS " + table).Error; err != nil {
+			log.Printf("删除旧表 %s 失败: %v", table, err)
+		}
 	}
 	loadGlobalConfig()
 	go monitorAlerts()
@@ -656,8 +658,6 @@ func runServer(port string) {
 			registerSilenceRoutes(auth)
 			registerTargetAuthRoutes(auth)
 			registerTargetProbeRoutes(auth)
-			// 通知投递日志（详见 notify.go）
-			registerNotifyRoutes(auth)
 
 			auth.POST("/settings/create_node", func(c *gin.Context) {
 				name := c.PostForm("name")

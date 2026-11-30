@@ -1131,7 +1131,7 @@ function loadPanel(p,force){
   panelLoaded[p]=1;
   if(p==='overview')loadSystemInfo();
   if(p==='nodes'){renderSettingsNodes();renderGroupMgr()}
-  if(p==='alert'){loadAlertRules();loadAlertHistory();loadNotifyHistory()}
+  if(p==='alert'){loadAlertRules();loadAlertHistory()}
   if(p==='update'){checkUpdate(true);loadUpdateInfo()}
   if(p==='install')refreshInstallInfo();
   if(p==='data')loadDataStats();
@@ -1428,9 +1428,7 @@ function alertPanelHTML(){return ''+
 '<div class="field"><label class="field-label">Webhook 格式</label><select class="input" id="chWhFmt"><option value="generic">通用</option><option value="dingtalk">钉钉</option><option value="feishu">飞书</option><option value="discord">Discord</option><option value="slack">Slack</option></select><div class="field-hint">各平台 JSON 结构不同：钉钉要 text.content，飞书要 content.text，Slack 只认 text。</div></div>'+
 '</div></div>'+
 '<div class="section-title" style="margin-top:16px">告警历史 <button class="btn btn-xs" onclick="clearAlertHistory()">清理 30 天前</button></div>'+
-'<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>节点</th><th>类型</th><th>级别</th><th>内容</th></tr></thead><tbody id="settingsAlertBody"></tbody></table></div>'+
-'<div class="section-title" style="margin-top:16px">通知投递日志 <span class="card-sub">Telegram / Webhook 的每次发送结果</span> <button class="btn btn-xs" onclick="loadNotifyHistory()">刷新</button> <button class="btn btn-xs" onclick="clearNotifyHistory()">清空</button></div>'+
-'<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>通道</th><th>目标</th><th>状态</th><th>详情 / 内容</th></tr></thead><tbody id="notifyLogBody"><tr><td colspan="5" style="color:var(--muted)">加载中…</td></tr></tbody></table></div>';
+'<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>节点</th><th>类型</th><th>级别</th><th>内容</th></tr></thead><tbody id="settingsAlertBody"></tbody></table></div>';
 }
 function loadAlertRules(){
   fetch('/api/settings/alert/rules').then(function(r){return r.json()}).then(function(d){
@@ -1457,20 +1455,6 @@ function loadAlertHistory(){
   }).catch(function(){});
 }
 function clearAlertHistory(){askConfirm('清理告警历史','删除 30 天前的告警记录？此操作不可撤销。',function(){post('/api/settings/alert/history/clear',{days:30}).then(checkOK).then(function(r){toast('已清理 '+r.deleted+' 条','ok');loadAlertHistory();loadAlerts(true)}).catch(function(e){toast(e.message||'清理失败','err')})})}
-
-/* ---------- 通知投递日志 ---------- */
-function loadNotifyHistory(){
-  fetch('/api/settings/notify/history').then(function(r){return r.json()}).then(function(list){
-    var b=$('notifyLogBody');if(!b)return;
-    var chName={telegram:'Telegram',webhook:'Webhook'};
-    b.innerHTML=(list||[]).length?list.map(function(x){
-      var ok=x.status==='success';
-      var detail=ok?(x.message||'').replace(/\n/g,' · '):(x.detail||'')+(x.message?' · '+x.message.replace(/\n/g,' · '):'');
-      return '<tr><td class="mono">'+esc((x.created_at||'').replace('T',' ').slice(0,19))+'</td><td>'+esc(chName[x.channel]||x.channel)+'</td><td class="mono" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(x.target||'—')+'</td><td>'+(ok?'<span class="badge ok">成功</span>':'<span class="badge err">失败</span>')+'</td><td style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+esc(detail)+'">'+esc(detail||'—')+'</td></tr>';
-    }).join(''):'<tr><td colspan="5" class="empty">暂无投递记录</td></tr>';
-  }).catch(function(){})
-}
-function clearNotifyHistory(){askConfirm('清空投递日志','删除全部通知投递记录？此操作不可撤销。',function(){post('/api/settings/notify/history/clear',{}).then(check).then(function(){toast('已清空','ok');loadNotifyHistory()}).catch(function(){})})}
 
 /* ---------- 游客可见节点开关 ---------- */
 function saveGuestNodes(on){

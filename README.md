@@ -52,7 +52,6 @@ Hub Monitor 是一款基于 Go + Gin + GORM 开发的轻量级、高性能服务
 | 文件 | 职责 |
 | --- | --- |
 | `alert.go` | 告警规则引擎、状态机、通知通道与投递日志 |
-| `notify.go` | 通知投递日志（NotificationLog）落库与查询 |
 | `admin.go` | 审计、登录限流、账号安全、系统信息、数据管理、后台维护 |
 | `agent_runner.go` | Agent 端运行时：上报循环、优雅退出、机器信息采集、execPing |
 | `update.go` | 版本检查、面板自更新、客户端批量更新 |
