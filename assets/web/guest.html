@@ -14,6 +14,12 @@
 <link rel="stylesheet" href="/assets/app.css">
 <style>
 /* ====== 游客公开页专属补充（复用 app.css 的变量与卡片体系） ====== */
+/* app.css 为管理页设定了 html,body{height:100%} 与 body{overflow:hidden}，
+   滚动由 .content 容器承担；游客页没有该容器，必须恢复文档流滚动，
+   否则移动端整个页面无法上下滑动（顶栏还占着 sticky）。 */
+html,body{height:auto;min-height:100%}
+body{overflow-x:hidden;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior-y:contain}
+body.drawer-open{overflow:hidden} /* 详情抽屉打开时锁定背景，关闭后恢复滚动 */
 .guest-topbar{display:flex;align-items:center;gap:12px;padding:14px 22px;border-bottom:1px solid var(--border);
   background:var(--surface);position:sticky;top:0;z-index:10}
 .guest-brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:16px}

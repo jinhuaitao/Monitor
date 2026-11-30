@@ -192,10 +192,12 @@ function openGuestDetail(id) {
   gDetailOpen = true;
   renderGuestDetail();
   $('gDetail').classList.add('open');
+  document.body.classList.add('drawer-open'); // 锁定背景滚动，关闭时恢复
 }
 function closeGuestDetail() {
   gDetailOpen = false; detailId = null;
   $('gDetail').classList.remove('open');
+  document.body.classList.remove('drawer-open');
 }
 // 卡片点击委托（节点列表每次重建 innerHTML，绑容器最稳）。
 // 管理员关闭「游客可见节点页」后 #gNodes 不会渲染 —— 必须判空，
