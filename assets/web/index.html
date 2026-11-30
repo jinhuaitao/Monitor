@@ -220,7 +220,7 @@
           <button class="btn btn-xs" onclick="targetSel.clear();$('targetBulkBar').style.display='none';renderTargetsTable()">取消选择</button>
         </div></div>
         <div class="card"><div class="card-body" style="padding:0"><div class="table-wrap" style="border:none;border-radius:0"><table class="data">
-          <thead><tr><th style="width:36px"><input type="checkbox" id="targetSelectAll" onchange="selectAllTargets(this.checked)" title="全选"></th><th>目标</th><th>类型</th><th>分组</th><th>节点状态</th><th>成功率(24h)</th><th>平均 / P95</th><th>采样</th><th style="min-width:150px">操作</th></tr></thead>
+          <thead><tr><th style="width:36px"><input type="checkbox" id="targetSelectAll" onchange="selectAllTargets(this.checked)" title="全选"></th><th>目标</th><th>类型</th><th>分组</th><th>节点状态</th><th>成功率(24h)</th><th>趋势（近 48 分钟）</th><th>平均 / P95</th><th>采样</th><th style="min-width:150px">操作</th></tr></thead>
           <tbody id="targetBody"></tbody>
         </table></div></div></div>
         <div class="hint-box" style="margin-top:14px">💡 目标会下发给所有 Agent：<b>http(s)://</b> 走 HTTP 探测（检查状态码），<b>不带冒号</b>走 ICMP Ping，<b>带 :端口</b>走 TCP 连接探测。失败样本同样记录，因此能算出真实丢包率。</div>

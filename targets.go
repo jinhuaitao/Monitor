@@ -148,6 +148,63 @@ func registerTargetRoutes(api *gin.RouterGroup) {
 		}
 		cacheMutex.RUnlock()
 
+		// 近 60 分钟趋势（按分钟分桶）：TargetHealth.Trend 字段此前定义了却
+		// 从未被填充，前端无数据源。这里一次查全部目标再分组，避免逐目标查库。
+		trends := make(map[string][]targetTrendPoint)
+		if db != nil {
+			var rows []MonitorHistory
+			db.Where("(type = ? OR type = ?) AND created_at >= ?", "ping", "ping_fail", time.Now().Add(-60*time.Minute)).
+				Order("created_at ASC").Limit(50000).Find(&rows)
+			type tacc struct {
+				ok, fail int
+				delays   []float64
+			}
+			buckets := make(map[string]map[int64]*tacc)
+			for _, r := range rows {
+				b := r.CreatedAt.Unix() / 60 * 60
+				m := buckets[r.Target]
+				if m == nil {
+					m = make(map[int64]*tacc)
+					buckets[r.Target] = m
+				}
+				a := m[b]
+				if a == nil {
+					a = &tacc{}
+					m[b] = a
+				}
+				if r.Type == "ping" {
+					a.ok++
+					a.delays = append(a.delays, r.Value)
+				} else {
+					a.fail++
+				}
+			}
+			for tgt, m := range buckets {
+				keys := make([]int64, 0, len(m))
+				for k := range m {
+					keys = append(keys, k)
+				}
+				sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+				pts := make([]targetTrendPoint, 0, len(keys))
+				for _, k := range keys {
+					a := m[k]
+					p := targetTrendPoint{TS: k, Time: time.Unix(k, 0).Format("15:04"),
+						Rate: float64(a.ok) * 100 / float64(a.ok+a.fail)}
+					if len(a.delays) > 0 {
+						sort.Float64s(a.delays)
+						sum := 0.0
+						for _, d := range a.delays {
+							sum += d
+						}
+						p.Avg = round1(sum / float64(len(a.delays)))
+						p.P95 = round1(percentile(a.delays, 95))
+					}
+					pts = append(pts, p)
+				}
+				trends[tgt] = pts
+			}
+		}
+
 		out := make([]TargetHealth, 0, len(targets))
 		for _, t := range targets {
 			t = normalizePingTarget(t)
@@ -187,6 +244,7 @@ func registerTargetRoutes(api *gin.RouterGroup) {
 			if h.Samples > 0 {
 				h.SuccessRate = round1(float64(okCount) * 100 / float64(h.Samples))
 			}
+			h.Trend = trends[t.Target]
 			out = append(out, h)
 		}
 		c.JSON(200, gin.H{"items": out, "count": len(out)})
