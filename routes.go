@@ -345,6 +345,13 @@ func runServer(port string) {
 				db.Clauses(clause.OnConflict{DoNothing: true}).Create(&Node{AgentID: s.AgentID})
 				db.First(&node, "agent_id = ?", s.AgentID)
 
+				// 首次上报采纳 Agent 报告的名称：新建/直连注册的节点没有名字，
+				// 管理员改过名（DB 有值）则始终以 DB 为准，不会被上报覆盖。
+				if node.Name == "" && s.Name != "" {
+					db.Model(&node).Update("name", cleanField(s.Name, 64))
+					node.Name = cleanField(s.Name, 64)
+				}
+
 				if node.Denied {
 					c.JSON(200, AgentResponse{Status: "stop"})
 					return

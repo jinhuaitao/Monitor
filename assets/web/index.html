@@ -216,8 +216,16 @@
           <select class="select select-sm" id="targetGroup"><option value="">全部分组</option></select>
           <div class="seg" id="targetFilter"><button class="on" data-f="all">全部</button><button data-f="healthy">健康</button><button data-f="degraded">异常</button><button data-f="disabled">已停用</button></div>
         </div>
+        <div class="card" id="targetBulkBar" style="display:none;margin-bottom:12px"><div class="card-body" style="display:flex;align-items:center;gap:10px;padding:10px 16px">
+          <span class="card-sub" id="targetBulkInfo"></span>
+          <button class="btn btn-xs btn-success" onclick="runTargetBulk('enable')">批量启用</button>
+          <button class="btn btn-xs" onclick="runTargetBulk('disable')">批量停用</button>
+          <button class="btn btn-xs btn-danger" onclick="runTargetBulk('delete')">批量删除</button>
+          <span style="flex:1"></span>
+          <button class="btn btn-xs" onclick="targetSel.clear();$('targetBulkBar').style.display='none';renderTargetsTable()">取消选择</button>
+        </div></div>
         <div class="card"><div class="card-body" style="padding:0"><div class="table-wrap" style="border:none;border-radius:0"><table class="data">
-          <thead><tr><th style="width:36px"></th><th>目标</th><th>类型</th><th>分组</th><th>节点状态</th><th>成功率(24h)</th><th>平均 / P95</th><th>采样</th><th style="min-width:150px">操作</th></tr></thead>
+          <thead><tr><th style="width:36px"><input type="checkbox" id="targetSelectAll" onchange="selectAllTargets(this.checked)" title="全选"></th><th>目标</th><th>类型</th><th>分组</th><th>节点状态</th><th>成功率(24h)</th><th>平均 / P95</th><th>采样</th><th style="min-width:150px">操作</th></tr></thead>
           <tbody id="targetBody"></tbody>
         </table></div></div></div>
         <div class="hint-box" style="margin-top:14px">💡 目标会下发给所有 Agent：<b>http(s)://</b> 走 HTTP 探测（检查状态码），<b>不带冒号</b>走 ICMP Ping，<b>带 :端口</b>走 TCP 连接探测。失败样本同样记录，因此能算出真实丢包率。</div>
@@ -235,6 +243,7 @@
         <div class="card" id="targetDetailCard" style="display:none;margin-top:16px">
           <div class="card-head"><h3 class="card-title" id="targetDetailTitle">目标趋势</h3><button class="btn btn-xs" onclick="$('targetDetailCard').style.display='none'">关闭</button></div>
           <div class="card-body">
+            <div class="stat-row" id="targetDetailStats" style="margin-bottom:12px"></div>
             <div class="toolbar"><div class="seg" id="targetRange"><button data-h="1">1h</button><button class="on" data-h="24">24h</button><button data-h="168">7d</button></div></div>
             <div class="chart-grid" style="margin:0"><div class="card"><div class="card-head"><h3 class="card-title">延迟趋势</h3></div><div class="card-body"><div class="chart-box sm"><canvas id="chartTargetDelay"></canvas></div></div></div><div class="card"><div class="card-head"><h3 class="card-title">成功率</h3></div><div class="card-body"><div class="chart-box sm"><canvas id="chartTargetRate"></canvas></div></div></div></div>
           </div>

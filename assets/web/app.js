@@ -608,10 +608,24 @@ var TARGET_TEMPLATES=[
   {target:'223.5.5.5:53',alias:'阿里 DNS',group:'公网 DNS'},
   {target:'119.29.29.29:53',alias:'腾讯 DNS',group:'公网 DNS'},
   {target:'114.114.114.114',alias:'114 DNS',group:'公网 DNS'},
-  {target:'1.0.0.1',alias:'Cloudflare ICMP',group:'公网 DNS'},
-  {target:'baidu.com:443',alias:'百度 HTTPS',group:'常用站点'},
-  {target:'github.com:443',alias:'GitHub',group:'常用站点'}
+  {target:'baidu.com:443',alias:'百度 TCP',group:'常用站点'},
+  {target:'github.com:443',alias:'GitHub TCP',group:'常用站点'},
+  {target:'https://www.baidu.com',alias:'百度 HTTPS',group:'网站监控'},
+  {target:'https://github.com',alias:'GitHub HTTPS',group:'网站监控'}
 ];
+// 地址 → 探测类型自动识别（与后端 normalizePingTarget 口径一致）
+function guessTargetType(addr){
+  addr=String(addr||'').trim();
+  if(/^https:\/\//i.test(addr))return 'https';
+  if(/^http:\/\//i.test(addr))return 'http';
+  return addr.indexOf(':')>=0?'tcp':'icmp';
+}
+var TARGET_TYPE_META={icmp:['ICMP','var(--success)','Ping 探测 · 无需端口'],tcp:['TCP','var(--info)','端口连通探测'],http:['HTTP','#8b5cf6','网页状态码探测'],https:['HTTPS','#8b5cf6','加密网页状态码探测']};
+function targetTypeBadge(t,plain){
+  var x=TARGET_TYPE_META[t]||[t||'?','var(--text-3)',''];
+  if(plain)return '<span style="color:'+x[1]+';font-weight:700">'+x[0]+'</span>';
+  return '<span class="badge neutral" style="color:'+x[1]+'" title="'+x[2]+'">● '+x[0]+'</span>';
+}
 var targetState={search:'',group:'',filter:'all',health:[],detail:null,hours:24};
 
 function loadTargetsFull(){
@@ -654,6 +668,39 @@ function visibleTargets(){
     return true;
   });
 }
+var targetSel=new Set();
+function updateTargetPick(cb){
+  var v=cb.getAttribute('value');
+  if(cb.checked)targetSel.add(v);else targetSel.delete(v);
+  var bar=$('targetBulkBar');
+  if(bar){bar.style.display=targetSel.size?'':'none';if(targetSel.size)$('targetBulkInfo').textContent='已选 '+targetSel.size+' 个目标'}
+  var all=$('targetSelectAll');
+  if(all)all.checked=visibleTargets().length>0&&hs_every_selected();
+}
+function hs_every_selected(){return visibleTargets().every(function(h){return targetSel.has(h.target)})}
+function selectAllTargets(on){
+  targetSel.clear();
+  if(on)visibleTargets().forEach(function(h){targetSel.add(h.target)});
+  renderTargetsTable();
+  var bar=$('targetBulkBar');
+  if(bar){bar.style.display=targetSel.size?'':'none';if(targetSel.size)$('targetBulkInfo').textContent='已选 '+targetSel.size+' 个目标'}
+}
+function runTargetBulk(action){
+  var targets=Array.from(targetSel);if(!targets.length)return;
+  var apply=function(fn,msg){
+    var n=0;S.targets.forEach(function(t){if(targets.indexOf(t.target)>=0){fn(t);n++}});
+    if(!n){toast('没有匹配的目标','warn');return}
+    saveTargets().then(function(){targetSel.clear();$('targetBulkBar').style.display='none';toast(msg.replace('{n}',n),'ok')})
+      .catch(function(e){toast('操作失败: '+e.message,'err')});
+  };
+  if(action==='enable')apply(function(t){t.enabled=true},'已启用 {n} 个目标');
+  else if(action==='disable')apply(function(t){t.enabled=false},'已停用 {n} 个目标');
+  else if(action==='delete')askConfirm('批量删除目标','将删除选中的 '+targets.length+' 个监控目标，所有 Agent 停止探测，历史记录保留。',function(){
+    S.targets=S.targets.filter(function(t){return targets.indexOf(t.target)<0});
+    saveTargets().then(function(){targetSel.clear();$('targetBulkBar').style.display='none';toast('已删除 '+targets.length+' 个目标','ok')})
+      .catch(function(e){toast('删除失败: '+e.message,'err')});
+  });
+}
 function renderTargetsTable(){
   var hs=visibleTargets();
   if(!hs.length){$('targetBody').innerHTML='<tr><td colspan="9" class="empty"><div class="ic">🎯</div><div class="t">没有匹配的目标</div><div class="s">点击「新建目标」或从模板快速添加</div></td></tr>';return}
@@ -663,10 +710,10 @@ function renderTargetsTable(){
     var nodes=h.nodes_up+h.nodes_down+h.no_data;
     var rate=h.samples?one(h.success_rate)+'%':'—';
     var rc=h.samples?(h.success_rate>=95?'var(--success)':h.success_rate>=80?'var(--warning)':'var(--danger)'):'var(--text-3)';
-    return '<tr>'+
-      '<td><input type="checkbox" class="target-pick t-check" value="'+esc(h.target)+'"></td>'+
+    return '<tr'+(targetSel.has(h.target)?' style="background:var(--brand-soft)"':'')+'>'+
+      '<td><input type="checkbox" class="target-pick t-check" value="'+esc(h.target)+'"'+(targetSel.has(h.target)?' checked':'')+' onchange="updateTargetPick(this)"></td>'+
       '<td class="name"><div style="cursor:pointer" onclick="showTargetDetail(\''+escJs(h.target)+'\')">'+esc(h.alias||h.target)+'</div><div class="card-sub mono" style="font-size:10px">'+esc(h.target)+'</div></td>'+
-      '<td><span class="badge neutral">'+h.type.toUpperCase()+'</span></td>'+
+      '<td>'+targetTypeBadge(h.type)+'</td>'+
       '<td>'+(h.group?'<span class="badge brand">'+esc(h.group)+'</span>':'—')+'</td>'+
       '<td>'+st+' <span class="card-sub">'+h.nodes_up+'/'+nodes+'</span>'+(h.nodes_down?'<span class="card-sub" style="color:var(--danger)"> '+h.nodes_down+' 不可达</span>':'')+'</td>'+
       '<td class="mono" style="color:'+rc+';font-weight:700">'+rate+'</td>'+
@@ -696,33 +743,78 @@ function editTarget(target){
   var t=S.targets.filter(function(x){return x.target===target})[0];if(!t)return;
   openTargetDialog(t);
 }
+function readTargetForm(){
+  return {target:$('tAddr').value.trim(),alias:$('tAlias').value.trim(),group:$('tGroup').value.trim(),
+    timeout:Math.min(30,Math.max(1,+$('tTimeout').value||2)),enabled:$('tEnabled').checked,
+    type:guessTargetType($('tAddr').value),expect:Math.min(599,Math.max(0,+$('tExpect').value||0)),insecure:$('tInsecure').checked};
+}
+function refreshTargetTypePreview(){
+  var addr=$('tAddr').value.trim(),ty=guessTargetType(addr),meta=TARGET_TYPE_META[ty]||['?','var(--text-3)',''];
+  var b=$('tTypeBadge');if(!b)return;
+  b.innerHTML='<span style="color:'+meta[1]+';font-weight:700">● '+meta[0]+'</span><span class="card-sub">'+(addr?meta[2]:'输入地址后自动识别探测类型')+'</span>';
+  var http=$('tHttpOpts');if(http)http.style.display=(ty==='http'||ty==='https')?'':'none';
+}
+// 对话框内直接探测：用当前表单值调面板端测试接口
+function testTargetDraft(){
+  var f=readTargetForm();
+  if(!f.target){$('tTestResult').innerHTML='<span style="color:var(--warning)">请先填写目标地址</span>';return}
+  $('tTestResult').textContent='探测中…';
+  postJSON('/api/settings/targets/test',{target:f.target,type:f.type,alias:f.alias,group:f.group,timeout:Math.min(10,Math.max(1,f.timeout)),expect:f.expect,insecure:f.insecure,enabled:true})
+    .then(function(r){return r.json()}).then(function(d){
+      if(d.ok)$('tTestResult').innerHTML='<span style="color:var(--success);font-weight:700">✓ 可达 · '+one(d.delay_ms)+' ms</span><span class="card-sub">'+esc(d.detail||'')+'</span>';
+      else $('tTestResult').innerHTML='<span style="color:var(--danger);font-weight:700">✕ 不可达</span><span class="card-sub">'+esc(d.detail||'')+'</span>';
+    }).catch(function(){$('tTestResult').innerHTML='<span style="color:var(--danger)">测试请求失败</span>'});
+}
 function openTargetDialog(existing){
-  var t=existing||{target:'',alias:'',group:'',timeout:2,enabled:true};
-  var tmpl='<div style="max-height:150px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:8px">'+
-    TARGET_TEMPLATES.map(function(x,i){return '<div class="cmd-item" onclick="applyTemplate('+i+')"><span class="ic">🎯</span><span class="t">'+esc(x.alias)+' <span class="card-sub">'+esc(x.target)+'</span></span></div>'}).join('')+'</div>';
-  var body='<div class="field"><label>目标地址</label><input class="input" id="tAddr" value="'+esc(t.target)+'" placeholder="8.8.8.8 或 1.1.1.1:53"><div class="field-hint">不带冒号 = ICMP Ping；带 :端口 = TCP 探测</div></div>'+
-    '<div class="field"><label>别名</label><input class="input" id="tAlias" value="'+esc(t.alias||'')+'" placeholder="便于识别的名称"></div>'+
-    '<div class="field"><label>分组</label><input class="input" id="tGroup" value="'+esc(t.group||'')+'" placeholder="例如 公网 DNS"></div>'+
-    '<div class="field"><label>超时（秒）</label><input class="input" id="tTimeout" type="number" min="1" max="30" value="'+(t.timeout||2)+'"></div>'+
+  var t=existing||{target:'',alias:'',group:'',timeout:2,enabled:true,expect:0,insecure:false};
+  var tmpl='<div style="max-height:132px;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-top:8px">'+
+    TARGET_TEMPLATES.map(function(x,i){return '<div class="cmd-item" onclick="applyTemplate('+i+')"><span class="ic">'+(guessTargetType(x.target)==='icmp'?'🟢':guessTargetType(x.target)==='tcp'?'🔵':'🟣')+'</span><span class="t">'+esc(x.alias)+' <span class="card-sub">'+esc(x.target)+'</span></span></div>'}).join('')+'</div>';
+  var body='<div class="field"><label>目标地址</label><input class="input" id="tAddr" value="'+esc(t.target)+'" oninput="refreshTargetTypePreview()" placeholder="8.8.8.8 · 1.1.1.1:53 · https://example.com"><div class="field-hint" id="tTypeBadge" style="display:flex;align-items:center;gap:8px"></div></div>'+
+    '<div class="field"><label>别名 <span class="card-sub">可选，便于在图表与列表中识别</span></label><input class="input" id="tAlias" value="'+esc(t.alias||'')+'" placeholder="例如 阿里 DNS"></div>'+
+    '<div class="field"><label>分组 <span class="card-sub">可选，输入时自动补全已有分组</span></label><input class="input" id="tGroup" value="'+esc(t.group||'')+'" list="targetGroupList" placeholder="例如 公网 DNS"><datalist id="targetGroupList">'+S.targets.filter(function(x){return x.group}).map(function(x){return '<option value="'+esc(x.group)+'">'}).join('')+'</datalist></div>'+
+    '<div class="field-row"><div class="field-row-main">超时时间<small>单次探测的最长等待（1~30 秒）</small></div><div class="field-row-ctl"><input class="input" id="tTimeout" type="number" min="1" max="30" value="'+(t.timeout||2)+'" oninput="refreshTargetTypePreview()" style="width:80px"><span class="field-unit">秒</span></div></div>'+
+    '<div id="tHttpOpts" style="display:none">'+
+    '<div class="field-row"><div class="field-row-main">期望状态码<small>0 = 接受任意 2xx / 3xx</small></div><div class="field-row-ctl"><input class="input" id="tExpect" type="number" min="0" max="599" value="'+(t.expect||0)+'" style="width:80px"><span class="field-unit">HTTP</span></div></div>'+
+    '<div class="field-row"><div class="field-row-main">跳过 TLS 证书校验<small>自签名证书的内部站点需要开启</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="tInsecure" '+(t.insecure?'checked':'')+'><span class="track"></span></label></div></div>'+
+    '</div>'+
+    '<div class="field-row"><div class="field-row-main">启用探测<small>停用后所有 Agent 不再探测该目标，历史保留</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="tEnabled" '+(t.enabled?'checked':'')+'><span class="track"></span></label></div></div>'+
+    '<div class="field"><label>连通性测试 <span class="card-sub">由面板直接探测一次，Agent 实际结果可能略有差异</span></label>'+
+    '<div style="display:flex;gap:8px;align-items:center"><button type="button" class="btn btn-sm" onclick="testTargetDraft()">⚡ 测试</button><span id="tTestResult" class="card-sub" style="flex:1"></span></div></div>'+
     '<div class="section-title">常用模板</div>'+tmpl;
   askConfirm(existing?'编辑监控目标':'新建监控目标',body,function(){
-    var addr=$('tAddr').value.trim();
-    if(!addr){toast('请填写目标地址','warn');return false}
-    var dup=S.targets.filter(function(x){return x.target===addr&&x.target!==t.target})[0];
-    if(dup){toast('该目标已存在','warn');return false}
-    var nt={target:addr,alias:$('tAlias').value.trim(),group:$('tGroup').value.trim(),
-      timeout:Math.min(30,Math.max(1,+$('tTimeout').value||2)),enabled:true,
-      type:addr.indexOf(':')>=0?'tcp':'icmp'};
-    if(existing){var i=S.targets.indexOf(existing);S.targets[i]=nt}else{S.targets.push(nt)}
+    var f=readTargetForm();
+    if(!f.target){toast('请填写目标地址','warn');return false}
+    var dup=S.targets.filter(function(x){return x.target===f.target&&x.target!==t.target})[0];
+    if(dup){toast('该目标已存在（'+(dup.alias||dup.target)+'）','warn');return false}
+    // 编辑保留原启用状态由对话框开关决定，不再强制 true（修复编辑误启用 bug）
+    if(existing){var i=S.targets.indexOf(existing);S.targets[i]=f}else{S.targets.push(f)}
     saveTargets().then(function(){toast('目标已保存','ok')}).catch(function(e){toast('保存失败: '+e.message,'err')});
   },true,existing?'保存':'添加');
+  refreshTargetTypePreview();
 }
-function applyTemplate(i){var x=TARGET_TEMPLATES[i];$('tAddr').value=x.target;$('tAlias').value=x.alias;$('tGroup').value=x.group}
+function applyTemplate(i){
+  var x=TARGET_TEMPLATES[i];$('tAddr').value=x.target;$('tAlias').value=x.alias;$('tGroup').value=x.group;
+  var ty=guessTargetType(x.target);
+  var ex=$('tExpect');if(ex)ex.value=0;
+  var ins=$('tInsecure');if(ins)ins.checked=false;
+  refreshTargetTypePreview();
+}
 
 function showTargetDetail(target){
   targetState.detail=target;targetState.hours=24;
   $('targetDetailCard').style.display='';
-  $('targetDetailTitle').textContent='📈 '+(targetState.health.filter(function(h){return h.target===target})[0]||{}).alias||target;
+  var h=targetState.health.filter(function(x){return x.target===target})[0]||{};
+  $('targetDetailTitle').textContent='📈 '+(h.alias||target);
+  var box=$('targetDetailStats');
+  if(box)box.innerHTML=[
+    ['探测类型',(TARGET_TYPE_META[h.type]||[h.type||'—'])[0],'var(--brand)'],
+    ['节点覆盖',h.nodes_up+'/'+(h.nodes_up+h.nodes_down+h.no_data),'var(--info)'],
+    ['成功率(24h)',h.samples?one(h.success_rate)+'%':'—',h.samples&&h.success_rate<95?'var(--danger)':'var(--success)'],
+    ['平均延迟',h.avg_delay?one(h.avg_delay)+' ms':'—','var(--text)'],
+    ['P95 延迟',h.p95_delay?one(h.p95_delay)+' ms':'—','var(--text)'],
+    ['采样数',h.samples||0,'var(--text-3)']
+  ].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div></div>'}).join('');
+  $$('#targetRange button').forEach(function(b){b.classList.toggle('on',b.getAttribute('data-h')==='24')});
   loadTargetHistory();
 }
 function loadTargetHistory(){
@@ -912,7 +1004,7 @@ function renderSettings(){
   if(box.dataset.ready)return;
   box.innerHTML=[
     panelHTML('overview','📊 运行概览','面板与节点整体健康度','<div class="stat-row" id="sysStats"></div><div class="section-title">面板运行环境 <button class="btn btn-xs" onclick="loadSystemInfo()">刷新</button></div><div class="kv" id="sysKv"></div>'),
-    panelHTML('nodes','🖥️ 节点管理','重命名 / 分组 / 静音 / 维护 / 删除','<div class="card"><div class="card-body"><div class="field-row"><div class="field-row-main">游客可见节点页<small>退出登录后是否显示"节点"导航与节点列表；IP 地址始终对游客脱敏，与该开关无关</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="guestNodesToggle" onchange="saveGuestNodes(this.checked)"><span class="track"></span></label></div></div></div></div><div class="section-title" style="margin-top:16px">🗂️ 分组管理 <span class="card-sub">重命名会同步到组内所有节点，删除分组会把节点移出</span></div><div class="card"><div class="card-body" style="padding:6px 14px" id="groupMgrBody"></div></div><datalist id="groupList"></datalist><div class="hint-box">删除节点后，仍在线的 Agent 会收到停止指令并自动清理自身。</div><div class="table-wrap"><table class="data"><thead><tr><th>节点</th><th>状态</th><th>分组</th><th>标记</th><th style="min-width:340px">操作</th></tr></thead><tbody id="settingsNodeBody"></tbody></table></div>'),
+    panelHTML('nodes','🖥️ 节点管理','重命名 / 分组 / 静音 / 维护 / 删除','<div class="stat-row" id="nmStats"></div><div class="toolbar"><div class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="text" id="nmSearch" placeholder="搜索节点 / ID / IP / 分组…" autocomplete="new-password" spellcheck="false"></div><div class="seg" id="nmFilter"><button class="on" data-f="all">全部</button><button data-f="online">在线</button><button data-f="offline">离线</button><button data-f="maintenance">维护中</button></div></div><div class="card"><div class="card-body"><div class="field-row"><div class="field-row-main">游客可见节点页<small>退出登录后是否显示"节点"导航与节点列表；IP 地址始终对游客脱敏，与该开关无关</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="guestNodesToggle" onchange="saveGuestNodes(this.checked)"><span class="track"></span></label></div></div></div></div><div class="section-title" style="margin-top:16px">🗂️ 分组管理 <span class="card-sub">重命名会同步到组内所有节点，删除分组会把节点移出</span></div><div class="card"><div class="card-body" style="padding:6px 14px" id="groupMgrBody"></div></div><datalist id="groupList"></datalist><div class="hint-box">点击「编辑」修改名称与分组；分组输入框失焦或回车即保存。删除节点后，仍在线的 Agent 会收到停止指令并自动清理自身。</div><div class="table-wrap"><table class="data"><thead><tr><th>节点</th><th>状态</th><th>IP 地址</th><th>分组</th><th>标记</th><th style="min-width:300px">操作</th></tr></thead><tbody id="settingsNodeBody"></tbody></table></div>'),
     panelHTML('alert','🔔 告警设置','规则决定何时报，通道决定报到哪',alertPanelHTML()),
     panelHTML('update','🔄 版本更新','面板自更新与客户端批量更新',updatePanelHTML()),
     panelHTML('install','➕ 接入节点','面板地址 / Token / 安装命令',installPanelHTML()),
@@ -1006,26 +1098,97 @@ function deleteGroup(name){
 }
 function renderSettingsNodes(){
   var gt=$('guestNodesToggle');if(gt)gt.checked=!!CFG.guestNodes;
-  var ids=Object.keys(S.nodes).sort(function(a,b){return (S.nodes[b].install_time||0)-(S.nodes[a].install_time||0)});
+  bindNmControls();
+  renderNmStats();
+  var ids=Object.keys(S.nodes).sort(function(a,b){return (S.nodes[b].install_time||0)-(S.nodes[a].install_time||0)}).filter(nmMatches);
   $('settingsNodeBody').innerHTML=ids.length?ids.map(function(id){
     var s=S.nodes[id],on=online(s);
-    return '<tr><td class="name">'+flag(s.country_code)+' '+esc(s.name||id)+'<div class="card-sub" style="font-family:var(--mono);font-size:10px">'+esc(id)+' · '+esc(s.arch||'?')+'</div></td>'+
-      '<td>'+statusBadge(on)+'</td>'+
-      '<td><input class="input" style="width:110px;height:28px" value="'+esc(s.group||'')+'" id="pg-'+esc(id)+'" list="groupList" placeholder="分组"></td>'+
-      '<td>'+(s.maintenance?'<span class="badge warn">维护</span> ':'')+(s.alert_muted?'<span class="badge neutral">静音</span>':'')+'</td>'+
+    var seen=on?'刚刚':'最后心跳 '+relSeen(s);
+    return '<tr><td class="name">'+osIcon(s.os)+' '+esc(s.name||id)+'<div class="card-sub" style="font-family:var(--mono);font-size:10px">'+esc(id)+' · '+esc(s.os||'?')+' '+esc(s.arch||'?')+(s.version?' · v'+esc(s.version):'')+'</div></td>'+
+      '<td>'+statusBadge(on)+'<div class="card-sub" style="font-size:10px">'+seen+'</div></td>'+
+      '<td class="mono" style="font-size:11px">'+esc(s.ip||'—')+'</td>'+
+      '<td><input class="input" style="width:110px;height:28px" value="'+esc(s.group||'')+'" id="pg-'+esc(id)+'" list="groupList" placeholder="未分组" onchange="quickGroup(\''+escJs(id)+'\',this.value)"></td>'+
+      '<td>'+(s.maintenance?'<span class="badge warn">维护</span> ':'')+(s.alert_muted?'<span class="badge neutral">静音</span>':'')+((!s.maintenance&&!s.alert_muted)?'<span class="card-sub">—</span>':'')+'</td>'+
       '<td><div style="display:flex;gap:5px;flex-wrap:wrap">'+
-        '<button class="btn btn-xs" onclick="toggleMeta(\''+esc(id)+'\',\'maintenance\','+(!s.maintenance)+')" title="维护模式">🔧</button>'+
-        '<button class="btn btn-xs" onclick="toggleMeta(\''+esc(id)+'\',\'alert_muted\','+(!s.alert_muted)+')" title="静音">🔔</button>'+
-        '<button class="btn btn-xs" onclick="saveSettingsNode(\''+esc(id)+'\')">保存</button>'+
-        '<button class="btn btn-xs" onclick="copy(installCmd(\''+esc(id)+'\'))" title="复制安装命令">📋</button>'+
-        '<button class="btn btn-xs btn-danger" onclick="delNode(\''+esc(id)+'\')">删除</button>'+
+        '<button class="btn btn-xs" onclick="editNodeDialog(\''+escJs(id)+'\')">编辑</button>'+
+        '<button class="btn btn-xs'+(s.maintenance?' btn-warning':'')+'" onclick="toggleMeta(\''+escJs(id)+'\',\'maintenance\','+(!s.maintenance)+')">'+(s.maintenance?'解除维护':'维护')+'</button>'+
+        '<button class="btn btn-xs'+(s.alert_muted?' btn-warning':'')+'" onclick="toggleMeta(\''+escJs(id)+'\',\'alert_muted\','+(!s.alert_muted)+')">'+(s.alert_muted?'取消静音':'静音')+'</button>'+
+        '<button class="btn btn-xs" onclick="copy(installCmd(\''+escJs(id)+'\'))" title="复制安装命令">安装命令</button>'+
+        '<button class="btn btn-xs btn-danger" onclick="delNode(\''+escJs(id)+'\')">删除</button>'+
       '</div></td></tr>';
-  }).join(''):'<tr><td colspan="5" class="empty">暂无节点</td></tr>';
+  }).join(''):'<tr><td colspan="6" class="empty"><div class="ic">🖥️</div><div class="t">'+(Object.keys(S.nodes).length?'没有匹配的节点':'暂无节点')+'</div><div class="s">'+(Object.keys(S.nodes).length?'调整搜索或筛选条件':'前往「接入节点」获取安装命令')+'</div></td></tr>';
 }
-function saveSettingsNode(id){
-  var name=prompt('节点名称',S.nodes[id].name||'');if(name===null)return;
-  var g=$('pg-'+id).value;
-  post('/api/settings/update_node',{id:id,name:name,group:g,sort:S.nodes[id].sort_order||0}).then(check).then(function(){toast('已保存','ok');loadStats();panelLoaded.nodes=0;renderSettingsNodes();renderGroupMgr()}).catch(function(e){toast('保存失败','err')});
+/* 节点管理：搜索 / 状态筛选 / 统计（绑定一次，渲染按需刷新） */
+var nmState={search:'',filter:'all'};
+function bindNmControls(){
+  var si=$('nmSearch');
+  if(si&&!si.dataset.ready){si.dataset.ready='1';si.oninput=function(){nmState.search=this.value;renderSettingsNodes()}}
+  var sf=$('nmFilter');
+  if(sf&&!sf.dataset.ready){sf.dataset.ready='1';sf.addEventListener('click',function(e){
+    var b=e.target.closest('button[data-f]');if(!b)return;
+    $$('#nmFilter button').forEach(function(x){x.classList.remove('on')});b.classList.add('on');
+    nmState.filter=b.getAttribute('data-f');renderSettingsNodes();
+  })}
+}
+function nmMatches(id){
+  var s=S.nodes[id];
+  if(nmState.filter==='online'&&!online(s))return false;
+  if(nmState.filter==='offline'&&online(s))return false;
+  if(nmState.filter==='maintenance'&&!s.maintenance)return false;
+  var q=nmState.search.toLowerCase().trim();
+  if(q&&[(s.name||''),id,(s.ip||''),(s.group||''),(s.os||'')].join(' ').toLowerCase().indexOf(q)<0)return false;
+  return true;
+}
+function renderNmStats(){
+  var box=$('nmStats');if(!box)return;
+  var ids=Object.keys(S.nodes),on=0,mt=0,mu=0;
+  ids.forEach(function(id){var s=S.nodes[id];if(online(s))on++;if(s.maintenance)mt++;if(s.alert_muted)mu++});
+  box.innerHTML=[
+    ['节点总数',ids.length,'var(--brand)','安装 Agent 后自动注册'],
+    ['在线',on,'var(--success)','心跳正常'],
+    ['离线',ids.length-on,'var(--danger)',ids.length-on?'超过在线判定窗口':'全部正常'],
+    ['维护中',mt,'var(--warning)',mt?'告警被抑制':'无计划维护'],
+    ['告警静音',mu,'var(--text-3)',mu?'手动静音中':'全部正常推送']
+  ].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div><div class="s">'+x[3]+'</div></div>'}).join('');
+}
+function osIcon(os){
+  var o=String(os||'').toLowerCase();
+  if(o.indexOf('win')>=0)return '🪟';
+  if(o.indexOf('darwin')>=0||o.indexOf('mac')>=0)return '🍎';
+  if(o.indexOf('android')>=0)return '🤖';
+  if(o.indexOf('bsd')>=0)return '😈';
+  return '🐧';
+}
+function relSeen(s){
+  var sec=(Date.now()-new Date(s.last_update).getTime())/1000;if(sec<0)sec=0;
+  if(sec<60)return Math.floor(sec)+' 秒前';
+  if(sec<3600)return Math.floor(sec/60)+' 分钟前';
+  if(sec<86400)return Math.floor(sec/3600)+' 小时前';
+  return Math.floor(sec/86400)+' 天前';
+}
+/* 行内快捷改分组：失焦 / 回车即保存 */
+function quickGroup(id,g){
+  var s=S.nodes[id];if(!s)return;
+  g=(g||'').trim();
+  if((s.group||'')===g)return;
+  post('/api/settings/update_node',{id:id,name:s.name||'',group:g,sort:s.sort_order||0}).then(check).then(function(){
+    toast(g?'分组已设为「'+g+'」':'已移出分组','ok');
+    loadStats();panelLoaded.nodes=0;renderSettingsNodes();renderGroupMgr();
+  }).catch(function(e){toast('保存失败: '+e.message,'err')});
+}
+/* 编辑节点对话框：名称 + 分组统一编辑（替代 prompt） */
+function editNodeDialog(id){
+  var s=S.nodes[id];if(!s)return;
+  var body='<div class="field"><label>节点名称</label><input class="input" id="neName" value="'+esc(s.name||'')+'" maxlength="64"></div>'+
+    '<div class="field"><label>分组 <span class="card-sub">输入自动补全已有分组；留空表示未分组</span></label><input class="input" id="neGroup" value="'+esc(s.group||'')+'" list="groupList" placeholder="未分组"></div>'+
+    '<div class="field-row"><div class="field-row-main">节点 ID<small>Agent 标识，不可修改</small></div><div class="field-row-ctl"><code style="font-family:var(--mono);font-size:11px;color:var(--text-2)">'+esc(id)+'</code></div></div>';
+  askConfirm('编辑节点'+(s.name?' — '+s.name:''),body,function(){
+    var name=$('neName').value.trim();
+    if(!name){toast('名称不能为空','warn');return false}
+    post('/api/settings/update_node',{id:id,name:name,group:$('neGroup').value.trim(),sort:s.sort_order||0}).then(check).then(function(){
+      toast('已保存','ok');loadStats();panelLoaded.nodes=0;renderSettingsNodes();renderGroupMgr();
+    }).catch(function(e){toast('保存失败: '+e.message,'err')});
+  },true,'保存');
 }
 function delNode(id){
   askConfirm('删除节点','删除后，仍在线的 Agent 会收到停止指令并执行自毁。此操作不可撤销。',function(){
