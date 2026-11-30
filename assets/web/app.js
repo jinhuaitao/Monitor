@@ -306,10 +306,13 @@ function tableHTML(ids){
 }
 function refreshGroupTree(){
   var box=$('sidebarGroups');if(!box)return;
-  var html='<div class="side-tree-item'+(S.group?'':' active')+'" data-group="">全部节点<span class="side-tree-count">'+Object.keys(S.nodes).length+'</span></div>';
+  // 每个分组显示「在线/总数」，一眼看出哪些组里有节点掉线
+  var stat=function(pred){var t=0,on=0;Object.keys(S.nodes).forEach(function(id){var s=S.nodes[id];if(pred(s)){t++;if(online(s))on++}});return {t:t,on:on}};
+  var all=stat(function(){return true});
+  var html='<div class="side-tree-item'+(S.group?'':' active')+'" data-group="">全部节点<span class="side-tree-count">'+all.on+'/'+all.t+'</span></div>';
   S.groups.forEach(function(g){
-    var n=Object.keys(S.nodes).filter(function(id){return (S.nodes[id].group||'')===g}).length;
-    html+='<div class="side-tree-item'+(S.group===g?' active':'')+'" data-group="'+esc(g)+'"><span class="side-tree-dot" style="background:var(--brand)"></span>'+esc(g)+'<span class="side-tree-count">'+n+'</span></div>';
+    var n=stat(function(s){return (s.group||'')===g});
+    html+='<div class="side-tree-item'+(S.group===g?' active':'')+'" data-group="'+esc(g)+'"><span class="side-tree-dot" style="background:var(--brand)"></span>'+esc(g)+'<span class="side-tree-count">'+n.on+'/'+n.t+'</span></div>';
   });
   box.innerHTML=html;
   var gs=$('nodeGroupFilter');if(gs){var h='<option value="">全部分组</option>'+S.groups.map(function(g){return '<option value="'+esc(g)+'"'+(S.group===g?' selected':'')+'>'+esc(g)+'</option>'}).join('');if(gs.dataset.h!==h){gs.dataset.h=h;gs.innerHTML=h}}
@@ -909,7 +912,7 @@ function renderSettings(){
   if(box.dataset.ready)return;
   box.innerHTML=[
     panelHTML('overview','📊 运行概览','面板与节点整体健康度','<div class="stat-row" id="sysStats"></div><div class="section-title">面板运行环境 <button class="btn btn-xs" onclick="loadSystemInfo()">刷新</button></div><div class="kv" id="sysKv"></div>'),
-    panelHTML('nodes','🖥️ 节点管理','重命名 / 分组 / 静音 / 维护 / 删除','<div class="card"><div class="card-body"><div class="field-row"><div class="field-row-main">游客可见节点页<small>退出登录后是否显示"节点"导航与节点列表；IP 地址始终对游客脱敏，与该开关无关</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="guestNodesToggle" onchange="saveGuestNodes(this.checked)"><span class="track"></span></label></div></div></div></div><div class="hint-box">删除节点后，仍在线的 Agent 会收到停止指令并自动清理自身。</div><div class="table-wrap"><table class="data"><thead><tr><th>节点</th><th>状态</th><th>分组</th><th>标记</th><th style="min-width:340px">操作</th></tr></thead><tbody id="settingsNodeBody"></tbody></table></div>'),
+    panelHTML('nodes','🖥️ 节点管理','重命名 / 分组 / 静音 / 维护 / 删除','<div class="card"><div class="card-body"><div class="field-row"><div class="field-row-main">游客可见节点页<small>退出登录后是否显示"节点"导航与节点列表；IP 地址始终对游客脱敏，与该开关无关</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="guestNodesToggle" onchange="saveGuestNodes(this.checked)"><span class="track"></span></label></div></div></div></div><div class="section-title" style="margin-top:16px">🗂️ 分组管理 <span class="card-sub">重命名会同步到组内所有节点，删除分组会把节点移出</span></div><div class="card"><div class="card-body" style="padding:6px 14px" id="groupMgrBody"></div></div><datalist id="groupList"></datalist><div class="hint-box">删除节点后，仍在线的 Agent 会收到停止指令并自动清理自身。</div><div class="table-wrap"><table class="data"><thead><tr><th>节点</th><th>状态</th><th>分组</th><th>标记</th><th style="min-width:340px">操作</th></tr></thead><tbody id="settingsNodeBody"></tbody></table></div>'),
     panelHTML('alert','🔔 告警设置','规则决定何时报，通道决定报到哪',alertPanelHTML()),
     panelHTML('update','🔄 版本更新','面板自更新与客户端批量更新',updatePanelHTML()),
     panelHTML('install','➕ 接入节点','面板地址 / Token / 安装命令',installPanelHTML()),
@@ -933,7 +936,7 @@ function loadPanel(p,force){
   if(!force&&panelLoaded[p])return;
   panelLoaded[p]=1;
   if(p==='overview')loadSystemInfo();
-  if(p==='nodes')renderSettingsNodes();
+  if(p==='nodes'){renderSettingsNodes();renderGroupMgr()}
   if(p==='alert'){loadAlertRules();loadAlertHistory();loadNotifyHistory()}
   if(p==='update'){checkUpdate(true);loadUpdateInfo()}
   if(p==='install')refreshInstallInfo();
@@ -966,6 +969,41 @@ function loadSystemInfo(){
 }
 
 /* ---------- 节点管理 ---------- */
+/* 分组管理：统计 / 重命名 / 删除（后端 /api/settings/groups 系列接口） */
+function renderGroupMgr(){
+  var box=$('groupMgrBody');if(!box)return;
+  fetch('/api/settings/groups').then(function(r){return r.json()}).then(function(gs){
+    // datalist 自动补全：节点表格 / 批量操作共用
+    var dl=$('groupList');if(dl)dl.innerHTML=gs.map(function(g){return '<option value="'+esc(g.name)+'">'}).join('');
+    if(!gs.length){box.innerHTML='<div class="empty" style="padding:14px"><div class="t">暂无分组</div><div class="s">在下方节点列表或侧边栏批量操作中填写分组即可创建</div></div>';return}
+    box.innerHTML=gs.map(function(g){
+      return '<div class="field-row"><div class="field-row-main"><b>'+esc(g.name)+'</b>'+
+        '<small>'+g.count+' 个节点 · '+g.online+' 在线</small></div>'+
+        '<div class="field-row-ctl">'+
+        '<button class="btn btn-xs" onclick="renameGroup(\''+esc(g.name)+'\')">重命名</button>'+
+        '<button class="btn btn-xs btn-danger" onclick="deleteGroup(\''+esc(g.name)+'\')">删除分组</button>'+
+        '</div></div>';
+    }).join('');
+  }).catch(function(){box.innerHTML='<div class="empty" style="padding:14px"><div class="t">加载失败</div></div>'});
+}
+function renameGroup(old){
+  var nv=prompt('将分组「'+old+'」重命名为：',old);if(nv===null)return;
+  nv=nv.trim();if(!nv||nv===old){toast('名称未变化','warn');return}
+  post('/api/settings/groups/rename',{old:old,new:nv}).then(check).then(function(r){
+    toast('已重命名，影响 '+r.count+' 个节点','ok');
+    if(S.group===old)S.group=nv;
+    loadStats();panelLoaded.nodes=0;renderSettingsNodes();renderGroupMgr();
+  }).catch(function(e){toast(e.message||'重命名失败','err')});
+}
+function deleteGroup(name){
+  askConfirm('删除分组','将分组「'+name+'」解散：组内节点不会被删除，只会移出分组。',function(){
+    post('/api/settings/groups/delete',{name:name}).then(check).then(function(r){
+      toast('已解散分组，移出 '+r.count+' 个节点','ok');
+      if(S.group===name)S.group='';
+      loadStats();panelLoaded.nodes=0;renderSettingsNodes();renderGroupMgr();
+    }).catch(function(e){toast(e.message||'操作失败','err')});
+  });
+}
 function renderSettingsNodes(){
   var gt=$('guestNodesToggle');if(gt)gt.checked=!!CFG.guestNodes;
   var ids=Object.keys(S.nodes).sort(function(a,b){return (S.nodes[b].install_time||0)-(S.nodes[a].install_time||0)});
@@ -973,7 +1011,7 @@ function renderSettingsNodes(){
     var s=S.nodes[id],on=online(s);
     return '<tr><td class="name">'+flag(s.country_code)+' '+esc(s.name||id)+'<div class="card-sub" style="font-family:var(--mono);font-size:10px">'+esc(id)+' · '+esc(s.arch||'?')+'</div></td>'+
       '<td>'+statusBadge(on)+'</td>'+
-      '<td><input class="input" style="width:100px;height:28px" value="'+esc(s.group||'')+'" id="pg-'+esc(id)+'" placeholder="分组"></td>'+
+      '<td><input class="input" style="width:110px;height:28px" value="'+esc(s.group||'')+'" id="pg-'+esc(id)+'" list="groupList" placeholder="分组"></td>'+
       '<td>'+(s.maintenance?'<span class="badge warn">维护</span> ':'')+(s.alert_muted?'<span class="badge neutral">静音</span>':'')+'</td>'+
       '<td><div style="display:flex;gap:5px;flex-wrap:wrap">'+
         '<button class="btn btn-xs" onclick="toggleMeta(\''+esc(id)+'\',\'maintenance\','+(!s.maintenance)+')" title="维护模式">🔧</button>'+
@@ -987,7 +1025,7 @@ function renderSettingsNodes(){
 function saveSettingsNode(id){
   var name=prompt('节点名称',S.nodes[id].name||'');if(name===null)return;
   var g=$('pg-'+id).value;
-  post('/api/settings/update_node',{id:id,name:name,group:g,sort:S.nodes[id].sort_order||0}).then(check).then(function(){toast('已保存','ok');loadStats();panelLoaded.nodes=0;renderSettingsNodes()}).catch(function(e){toast('保存失败','err')});
+  post('/api/settings/update_node',{id:id,name:name,group:g,sort:S.nodes[id].sort_order||0}).then(check).then(function(){toast('已保存','ok');loadStats();panelLoaded.nodes=0;renderSettingsNodes();renderGroupMgr()}).catch(function(e){toast('保存失败','err')});
 }
 function delNode(id){
   askConfirm('删除节点','删除后，仍在线的 Agent 会收到停止指令并执行自毁。此操作不可撤销。',function(){
@@ -1377,7 +1415,7 @@ function runBulk(){
   var ids=Array.from(S.selected);if(!ids.length){toast('请先勾选节点','warn');return}
   var val=($('bulkValue').value||'').trim();
   if(a==='group'&&!val){toast('请填写分组名称','warn');return}
-  var go=function(){postJSON('/api/settings/nodes/batch',{action:a,ids:ids,value:val}).then(check).then(function(r){toast('已执行，影响 '+r.count+' 个节点','ok');S.selected.clear();loadStats();panelLoaded.nodes=0;renderNodes();renderSettingsNodes()}).catch(function(){toast('执行失败','err')})};
+  var go=function(){postJSON('/api/settings/nodes/batch',{action:a,ids:ids,value:val}).then(check).then(function(r){toast('已执行，影响 '+r.count+' 个节点','ok');S.selected.clear();loadStats();panelLoaded.nodes=0;renderNodes();renderSettingsNodes();renderGroupMgr()}).catch(function(){toast('执行失败','err')})};
   if(a==='delete')askConfirm('删除节点','确认删除选中的 '+ids.length+' 个节点？仍在线者会收到停止指令。',go);
   else if(a==='update')askConfirm('下发更新','向 '+ids.length+' 个节点下发更新指令？节点会自动重启。',go);
   else go();

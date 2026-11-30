@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -746,6 +747,70 @@ func runServer(port string) {
 				db.Model(&Node{}).Where("agent_id=?", id).Updates(upd)
 				audit(c, "node_update", id, "更新节点信息："+name, true)
 				c.Status(200)
+			})
+
+			// ---------- 分组管理 ----------
+			// 分组本质是节点上的文本标签（nodes."group" 列）。重构后由这组
+			// 接口统一管理：统计列表 / 重命名 / 删除，避免组名拼写漂移导致
+			// 同一分组裂成多个，也让「改名」「解散」不再需要逐节点手改。
+			auth.GET("/settings/groups", func(c *gin.Context) {
+				var nodes []Node
+				db.Where("denied = ?", false).Find(&nodes)
+				// 在线判定与面板口径一致：心跳在 30s 内
+				cacheMutex.RLock()
+				snap := make(map[string]time.Time, len(statusCache))
+				for k, v := range statusCache {
+					snap[k] = v.LastUpdate
+				}
+				cacheMutex.RUnlock()
+				stats := map[string]*gin.H{}
+				order := make([]string, 0, 8)
+				for _, n := range nodes {
+					if n.Group == "" {
+						continue
+					}
+					h, ok := stats[n.Group]
+					if !ok {
+						h = &gin.H{"name": n.Group, "count": 0, "online": 0}
+						stats[n.Group] = h
+						order = append(order, n.Group)
+					}
+					(*h)["count"] = (*h)["count"].(int) + 1
+					if lt, ok := snap[n.AgentID]; ok && time.Since(lt).Seconds() < 30 {
+						(*h)["online"] = (*h)["online"].(int) + 1
+					}
+				}
+				sort.Strings(order)
+				out := make([]gin.H, 0, len(order))
+				for _, g := range order {
+					out = append(out, *stats[g])
+				}
+				c.JSON(200, out)
+			})
+			auth.POST("/settings/groups/rename", func(c *gin.Context) {
+				oldName := cleanField(c.PostForm("old"), 32)
+				newName := cleanField(c.PostForm("new"), 32)
+				if oldName == "" || newName == "" {
+					c.String(400, "分组名不能为空")
+					return
+				}
+				if oldName == newName {
+					c.String(400, "新分组名与原分组名相同")
+					return
+				}
+				n := db.Model(&Node{}).Where("`group` = ?", oldName).Update("group", newName).RowsAffected
+				audit(c, "node_batch", "", "分组重命名："+oldName+" → "+newName+"（影响 "+strconv.FormatInt(n, 10)+" 个节点）", true)
+				c.JSON(200, gin.H{"count": n})
+			})
+			auth.POST("/settings/groups/delete", func(c *gin.Context) {
+				name := cleanField(c.PostForm("name"), 32)
+				if name == "" {
+					c.String(400, "分组名不能为空")
+					return
+				}
+				n := db.Model(&Node{}).Where("`group` = ?", name).Update("group", "").RowsAffected
+				audit(c, "node_batch", "", "删除分组："+name+"（移出 "+strconv.FormatInt(n, 10)+" 个节点）", true)
+				c.JSON(200, gin.H{"count": n})
 			})
 
 			auth.POST("/settings/theme", func(c *gin.Context) {
