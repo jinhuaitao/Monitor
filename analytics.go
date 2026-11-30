@@ -117,12 +117,8 @@ func registerAnalyticsRoutes(api *gin.RouterGroup) {
 		c.JSON(200, gin.H{"items": out, "count": len(out), "minutes": minutes})
 	})
 
-	// SLA 可用率：在线时长 / 总采样时长（逐节点明细，管理员专属，见 guest_access.go）
+	// SLA 可用率：在线时长 / 总采样时长
 	api.GET("/sla", func(c *gin.Context) {
-		if !isAdminSession(c) {
-			c.JSON(200, gin.H{})
-			return
-		}
 		res := gin.H{}
 		var ids []string
 		db.Model(&Node{}).Where("denied = ?", false).Pluck("agent_id", &ids)
@@ -149,10 +145,6 @@ func registerAnalyticsRoutes(api *gin.RouterGroup) {
 	// 每桶统计在线采样占比——全部在线=up（绿），有离线=down（红），无采样=nodata（灰）。
 	// 供前端点击节点行后展开展示，像 UptimeRobot 的 uptime 条。
 	api.GET("/sla/uptime", func(c *gin.Context) {
-		if !isAdminSession(c) {
-			c.JSON(200, gin.H{"buckets": []gin.H{}})
-			return
-		}
 		id := c.Query("agent_id")
 		if id == "" {
 			c.String(400, "agent_id required")

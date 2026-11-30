@@ -105,10 +105,7 @@ start_pre() {
 // 为什么要让命令自己探测架构：面板此刻只知道有个节点要装，
 // 并不知道那台机器是 amd64 还是 arm64 —— 只有对方自己 uname -m 才准。
 // 下发错误架构的二进制，对方得到的只是 "cannot execute binary file"。
-// 安装命令带 SHA256 校验且 fail-closed：哈希端点拉不到、或目标机没有
-// sha256sum，整条命令直接失败，绝不把未校验的二进制装成服务。
-// （旧命令全程无校验，下载被改写也照样安装。）
-const installCmdTmpl = `A=$(uname -m);case "$A" in x86_64|amd64)A=amd64;;aarch64|arm64)A=arm64;;*)echo "不支持的架构: $A (仅支持 x86_64 / aarch64)";exit 1;;esac;command -v sha256sum >/dev/null 2>&1 || { echo "缺少 sha256sum，无法校验下载完整性，已中止安装"; exit 1; };rm -f monitor;curl -fL -o monitor "__SERVER__/api/download?arch=$A" && S=$(curl -fsSL "__SERVER__/api/download/sha256?arch=$A") && printf '%s  %s\n' "$S" monitor | sha256sum -c - && chmod +x monitor && ./monitor -mode install -server '__SERVER__' -token '__TOKEN__' -id '__ID__'`
+const installCmdTmpl = `A=$(uname -m);case "$A" in x86_64|amd64)A=amd64;;aarch64|arm64)A=arm64;;*)echo "不支持的架构: $A (仅支持 x86_64 / aarch64)";exit 1;;esac;rm -f monitor;curl -fL -o monitor "__SERVER__/api/download?arch=$A" && chmod +x monitor && ./monitor -mode install -server '__SERVER__' -token '__TOKEN__' -id '__ID__'`
 
 // installCommand 把模板渲染成可直接粘贴执行的一条命令
 func installCommand(serverURL, token, id string) string {

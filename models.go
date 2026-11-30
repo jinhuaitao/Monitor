@@ -95,7 +95,6 @@ type Node struct {
 	SortOrder     int  `gorm:"default:0"`
 	Denied        bool `gorm:"default:false"`
 	CountryCode   string
-	TokenHash     string    // 每节点 Token 的 SHA-256 哈希（空=老节点，回退全局 Token，见 node_token.go）
 	Arch          string    // 客户端 CPU 架构 (amd64/arm64)
 	AgentVersion  string    // 客户端上报的程序版本
 	PendingUpdate string    // 待下发的客户端版本号
@@ -191,12 +190,11 @@ type UpdateCommand struct {
 }
 
 type AgentResponse struct {
-	Status             string             `json:"status"`
-	PingTargets        []PingTargetConfig `json:"ping_targets"`
-	Update             *UpdateCommand     `json:"update,omitempty"`
-	HeartbeatSec       int                `json:"heartbeat_sec,omitempty"`        // 心跳间隔（秒）
-	PingSec            int                `json:"ping_sec,omitempty"`             // 探测间隔（秒）
-	AllowPrivateProbes bool               `json:"allow_private_probes,omitempty"` // 是否放行私网探测目标（见 private_probe.go）
+	Status       string             `json:"status"`
+	PingTargets  []PingTargetConfig `json:"ping_targets"`
+	Update       *UpdateCommand     `json:"update,omitempty"`
+	HeartbeatSec int                `json:"heartbeat_sec,omitempty"` // 心跳间隔（秒）
+	PingSec      int                `json:"ping_sec,omitempty"`      // 探测间隔（秒）
 }
 
 // ================= HTML 模版 =================

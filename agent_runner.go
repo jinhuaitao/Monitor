@@ -355,8 +355,6 @@ func runAgent(server, token, id string) {
 						heartbeatInterval = d
 					}
 				}
-				// 私网探测放行标记由面板统一配置，随心跳下发（见 private_probe.go）
-				agentAllowPrivate.Store(serverResp.AllowPrivateProbes)
 				if serverResp.PingSec >= 5 && serverResp.PingSec <= 3600 {
 					if d := time.Duration(serverResp.PingSec) * time.Second; d != pingInterval {
 						fmt.Printf("Config Update: Ping -> %ds\n", serverResp.PingSec)

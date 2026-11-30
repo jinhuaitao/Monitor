@@ -83,36 +83,6 @@ func runServer(port string) {
 	store.Options(sessions.Options{Path: "/", MaxAge: 3600 * 24, HttpOnly: true, Secure: secureCookie, SameSite: http.SameSiteStrictMode})
 	r.Use(sessions.Sessions("mysession", store))
 
-	// 下载校验和：与 /api/download 分发同一份文件，供安装命令做 SHA256 校验。
-	// 拉不到哈希时安装命令 fail-closed 中止（见 install.go 的 installCmdTmpl）。
-	r.GET("/api/download/sha256", func(c *gin.Context) {
-		raw := c.Query("arch")
-		var path string
-		if raw == "" {
-			path = "./monitor"
-		} else {
-			arch := normalizeArch(raw)
-			if arch != "amd64" && arch != "arm64" {
-				c.String(400, "不支持的架构\n")
-				return
-			}
-			if p := agentBinaryPath(arch); fileExists(p) {
-				path = p
-			} else if arch == runtime.GOARCH {
-				path = "./monitor"
-			} else {
-				c.String(404, "未缓存该架构二进制\n")
-				return
-			}
-		}
-		sha, err := fileSHA256(path)
-		if err != nil {
-			c.String(404, "二进制不可用\n")
-			return
-		}
-		c.String(200, sha+"\n")
-	})
-
 	// 下载程序本体：按 ?arch= 分发对应架构的 Agent 二进制。
 	// 不带 arch 参数时保持旧行为（分发面板自身二进制）。
 	r.GET("/api/download", func(c *gin.Context) {
@@ -145,10 +115,7 @@ func runServer(port string) {
 			arch, runtime.GOARCH)
 	})
 
-	// Agent 自更新专用下载（需 Token）。
-	// 更新指令的 URL 带节点 id（见 buildUpdateCommand）：带 id 时按每节点
-	// Token 校验，已迁移节点不能再用全局 Token 拉二进制；不带 id 的老
-	// Agent 继续走全局 Token 兼容。
+	// Agent 自更新专用下载（需 Token）
 	r.GET("/api/agent/binary", func(c *gin.Context) {
 		globalConfig.RLock()
 		t := globalConfig.Token
@@ -157,16 +124,7 @@ func runServer(port string) {
 		if clientToken == "" {
 			clientToken = c.Query("token")
 		}
-		if clientToken == "" {
-			c.AbortWithStatus(401)
-			return
-		}
-		if id := c.Query("id"); id != "" {
-			if !verifyAgentToken(id, clientToken) {
-				c.AbortWithStatus(401)
-				return
-			}
-		} else if !tokenEqual(clientToken, t) {
+		if clientToken == "" || !tokenEqual(clientToken, t) {
 			c.AbortWithStatus(401)
 			return
 		}
@@ -377,6 +335,7 @@ func runServer(port string) {
 
 		api.POST("/report", func(c *gin.Context) {
 			globalConfig.RLock()
+			t := globalConfig.Token
 			targets := globalConfig.PingTargets
 			globalConfig.RUnlock()
 			// 安全增强: 优先从 Header 获取 Token
@@ -385,15 +344,13 @@ func runServer(port string) {
 				clientToken = c.Query("token")
 			} // 兼容旧方式
 
-			// 每节点 Token 校验需要先拿到报文里的 agent_id，所以先解析再鉴权：
-			// 已迁移节点只认自己的 Token，全局 Token 不能冒充（见 node_token.go）；
-			// 老节点回退全局 Token，升级不掉线。
+			if !tokenEqual(clientToken, t) {
+				c.AbortWithStatus(401)
+				return
+			}
+
 			var s SystemStatus
 			if err := c.ShouldBindJSON(&s); err == nil {
-				if !verifyAgentToken(s.AgentID, clientToken) {
-					c.AbortWithStatus(401)
-					return
-				}
 				// 先收敛不可信字段，再进入缓存 / 数据库 / 界面
 				sanitizeReport(&s)
 				s.LastUpdate = time.Now()
@@ -419,7 +376,7 @@ func runServer(port string) {
 
 				if node.CountryCode == "" {
 					go func(aid, ip string) {
-						resp, err := http.Get("https://ip-api.com/json/" + ip)
+						resp, err := http.Get("http://ip-api.com/json/" + ip)
 						if err == nil {
 							defer resp.Body.Close()
 							var res struct {
@@ -501,7 +458,7 @@ func runServer(port string) {
 				hbSec, pingSec := globalConfig.HeartbeatSec, globalConfig.PingSec
 				globalConfig.RUnlock()
 				c.JSON(200, AgentResponse{Status: "ok", PingTargets: targets, Update: upd,
-					HeartbeatSec: hbSec, PingSec: pingSec, AllowPrivateProbes: allowPrivateProbes()})
+					HeartbeatSec: hbSec, PingSec: pingSec})
 			} else {
 				// 静默吞掉解析错误会返回 200 空响应，Agent 侧的故障从此无从排查
 				c.AbortWithStatus(400)
@@ -602,11 +559,6 @@ func runServer(port string) {
 		})
 
 		api.GET("/history/ping", func(c *gin.Context) {
-			// 单节点历史是节点运行画像，只对管理员开放（游客口径见 guest_access.go）
-			if !isAdminSession(c) {
-				c.JSON(200, []gin.H{})
-				return
-			}
 			id := c.Query("id")
 			var history []MonitorHistory
 			db.Where("agent_id = ? AND type = 'ping'", id).Order("created_at desc").Limit(100).Find(&history)
@@ -619,11 +571,6 @@ func runServer(port string) {
 		})
 
 		api.GET("/history/full", func(c *gin.Context) {
-			if !isAdminSession(c) {
-				c.JSON(200, gin.H{"ping": []gin.H{}, "cpu": []gin.H{}, "mem": []gin.H{},
-					"disk": []gin.H{}, "load": []gin.H{}, "procs": []gin.H{}})
-				return
-			}
 			id := c.Query("id")
 			var pings, cpus, mems, disks, loads []MonitorHistory
 			db.Where("agent_id = ? AND type = 'ping'", id).Order("created_at desc").Limit(100).Find(&pings)
@@ -711,7 +658,6 @@ func runServer(port string) {
 			registerSilenceRoutes(auth)
 			registerTargetAuthRoutes(auth)
 			registerTargetProbeRoutes(auth)
-			registerPrivateProbeRoutes(auth)
 
 			auth.POST("/settings/create_node", func(c *gin.Context) {
 				name := c.PostForm("name")
@@ -724,9 +670,7 @@ func runServer(port string) {
 				rand.Read(b)
 				id := hex.EncodeToString(b)
 
-				// 每节点独立 Token：只存哈希，安装命令里带的是该节点自己的 Token
-				nodeToken := generateNodeToken()
-				db.Create(&Node{AgentID: id, Name: name, TokenHash: hashNodeToken(nodeToken)})
+				db.Create(&Node{AgentID: id, Name: name})
 
 				globalConfig.RLock()
 				serverURL := globalConfig.ServerURL
@@ -737,10 +681,11 @@ func runServer(port string) {
 					}
 					serverURL = scheme + "://" + c.Request.Host
 				}
+				token := globalConfig.Token
 				globalConfig.RUnlock()
 
 				// 命令内含 uname -m 探测，目标机器自行选择 amd64 / arm64 二进制
-				cmd := installCommand(serverURL, nodeToken, id)
+				cmd := installCommand(serverURL, token, id)
 
 				audit(c, "node_create", id, "新建节点："+name, true)
 				c.JSON(200, gin.H{
@@ -748,36 +693,6 @@ func runServer(port string) {
 					"id":     id,
 					"cmd":    cmd,
 				})
-			})
-
-			// 为单个节点签发/轮换 Token：存量老节点迁移到每节点 Token 的入口。
-			// 返回该节点的新安装命令（Agent 凭据文件需按新命令重装或手动更新）。
-			auth.POST("/settings/node_token", func(c *gin.Context) {
-				id := cleanField(c.PostForm("id"), 64)
-				if id == "" {
-					c.JSON(400, gin.H{"status": "error"})
-					return
-				}
-				var n Node
-				if err := db.First(&n, "agent_id = ?", id).Error; err != nil {
-					c.JSON(404, gin.H{"status": "error"})
-					return
-				}
-				nodeToken := generateNodeToken()
-				db.Model(&Node{}).Where("agent_id = ?", id).Update("token_hash", hashNodeToken(nodeToken))
-				globalConfig.RLock()
-				serverURL := globalConfig.ServerURL
-				globalConfig.RUnlock()
-				if serverURL == "" {
-					scheme := "http"
-					if c.Request.TLS != nil {
-						scheme = "https"
-					}
-					serverURL = scheme + "://" + c.Request.Host
-				}
-				audit(c, "node_token_rotate", id, "为节点签发/轮换独立 Token："+n.Name, true)
-				c.JSON(200, gin.H{"status": "ok", "id": id,
-					"cmd": installCommand(serverURL, nodeToken, id)})
 			})
 
 			auth.POST("/settings/token", func(c *gin.Context) {
@@ -807,11 +722,6 @@ func runServer(port string) {
 			})
 			auth.POST("/settings/alert", func(c *gin.Context) {
 				tk, ch, wh := c.PostForm("token"), c.PostForm("chat"), c.PostForm("webhook")
-				// Webhook 指向私网时等于让面板往内网打请求，默认拦截（开关见 private_probe.go）
-				if wh != "" && isPrivateURLHost(wh) && !allowPrivateProbes() {
-					c.String(400, "Webhook 地址为私网/保留地址，已拦截（如确需使用请开启「允许私网探测」）")
-					return
-				}
 				wf := c.PostForm("format")
 				if wf == "" {
 					wf = "generic"

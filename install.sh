@@ -148,18 +148,16 @@ download_binary() {
         # 校验完整性（Release 中带有 .sha256 资源）
         EXPECT=$(curl -fsSL --connect-timeout 20 "$SHA_URL" 2>/dev/null | awk '{print $1}')
         if [ -z "$EXPECT" ]; then
-            # fail-closed：拿不到校验值就中止，绝不装未校验的二进制（旧版是警告后放行）
-            printf '%b\n' "${RED}未获取到校验文件，无法验证下载完整性，安装中止。${NC}"
-            rm -f "$BIN_PATH"
-            return 1
+            printf '%b\n' "${YELLOW}未获取到校验文件，跳过完整性校验。${NC}"
+            chmod +x "$BIN_PATH"
+            return 0
         fi
 
         ACTUAL=$(sha256_of "$BIN_PATH")
         if [ -z "$ACTUAL" ]; then
-            # fail-closed：没有 sha256 工具就无法校验，同样中止
-            printf '%b\n' "${RED}系统缺少 sha256 工具，无法验证下载完整性，安装中止。请先安装 coreutils / openssl 后重试。${NC}"
-            rm -f "$BIN_PATH"
-            return 1
+            printf '%b\n' "${YELLOW}系统缺少 sha256 工具，跳过完整性校验。${NC}"
+            chmod +x "$BIN_PATH"
+            return 0
         fi
 
         if [ "$EXPECT" = "$ACTUAL" ]; then

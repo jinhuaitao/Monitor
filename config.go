@@ -57,8 +57,6 @@ var (
 		PingSec            int    // Agent 探测间隔（秒）
 		// === 访客可见性 ===
 		GuestNodes bool // 游客（未登录）是否可见"节点"导航与列表；IP 始终脱敏
-		// === 私网探测 ===
-		AllowPrivateProbes bool // 是否放行私网/保留地址探测与 Webhook（默认关，见 private_probe.go）
 		// === 分组 ===
 		CustomGroups []string // 管理员手动创建的分组（含空分组）；与节点派生分组合并展示
 		// === 告警规则（详见 alert.go）===
@@ -214,45 +212,26 @@ func loadGlobalConfig() {
 	globalConfig.StatusKeepDays = 90
 	globalConfig.HeartbeatSec = 5
 	globalConfig.PingSec = 20
-	globalConfig.AllowPrivateProbes = false
 	globalConfig.SessionEpoch = ""
 	defaultTargets := []PingTargetConfig{
 		{Target: "8.8.8.8:53", Alias: "Google DNS", Type: "tcp", Enabled: true, Timeout: 2, Group: "公网 DNS"},
 		{Target: "1.1.1.1:53", Alias: "Cloudflare DNS", Type: "tcp", Enabled: true, Timeout: 2, Group: "公网 DNS"},
 	}
 
-	// 预扫一遍先把 session_key 就位：配置密钥的解密密钥由它派生（见 secrets.go），
-	// 若等主循环按行顺序处理，tg_token 等行排在 session_key 前面时会解不开。
-	for _, c := range cfgs {
-		if c.Key == "session_key" {
-			globalConfig.SessionKey = c.Value
-		}
-	}
-
 	seen := make(map[string]bool, len(cfgs))
-	plaintextSecrets := make(map[string]string)
 	for _, c := range cfgs {
 		seen[c.Key] = true
 		switch c.Key {
 		case "token":
-			globalConfig.Token = decryptConfigSecret(c.Key, c.Value)
-			if c.Value != "" && !isEncryptedValue(c.Value) {
-				plaintextSecrets["token"] = globalConfig.Token
-			}
+			globalConfig.Token = c.Value
 		case "server_url":
 			globalConfig.ServerURL = c.Value
 		case "tg_token":
-			globalConfig.TGToken = decryptConfigSecret(c.Key, c.Value)
-			if c.Value != "" && !isEncryptedValue(c.Value) {
-				plaintextSecrets["tg_token"] = globalConfig.TGToken
-			}
+			globalConfig.TGToken = c.Value
 		case "tg_chat":
 			globalConfig.TGChatID = c.Value
 		case "webhook_url":
-			globalConfig.WebhookURL = decryptConfigSecret(c.Key, c.Value)
-			if c.Value != "" && !isEncryptedValue(c.Value) {
-				plaintextSecrets["webhook_url"] = globalConfig.WebhookURL
-			}
+			globalConfig.WebhookURL = c.Value
 		case "webhook_format":
 			globalConfig.WebhookFormat = c.Value
 		case "site_theme":
@@ -326,8 +305,6 @@ func loadGlobalConfig() {
 		// === 访客可见性 ===
 		case "guest_nodes":
 			globalConfig.GuestNodes = c.Value == "1"
-		case "allow_private_probes":
-			globalConfig.AllowPrivateProbes = c.Value == "1"
 		// === 会话版本 ===
 		case "session_epoch":
 			globalConfig.SessionEpoch = c.Value
@@ -378,12 +355,6 @@ func loadGlobalConfig() {
 			saveConfig(k, v)
 		}
 	}
-	// 老库明文密钥自动迁移：saveConfig 会把这三个键加密后回写（见 secrets.go）
-	for k, v := range plaintextSecrets {
-		if v != "" {
-			saveConfig(k, v)
-		}
-	}
 }
 
 func saveConfig(k, v string) error {
@@ -391,10 +362,6 @@ func saveConfig(k, v string) error {
 	// 返回 error 供关键接口向上汇报，普通调用也可忽略返回值（Go 允许）。
 	if db == nil {
 		return errors.New("数据库未初始化")
-	}
-	// 密钥类配置加密存储（TG Token / Webhook / 全局 Token，见 secrets.go）
-	if secretConfigKeys[k] {
-		v = encryptSecretValue(v)
 	}
 	res := db.Clauses(clause.OnConflict{UpdateAll: true}).Create(&AppConfig{Key: k, Value: v})
 	if res.Error != nil {

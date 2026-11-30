@@ -29,42 +29,6 @@ var onlineWindowSec=30;
 function online(s){return (Date.now()-new Date(s.last_update).getTime())/1000<onlineWindowSec}
 function health(s){if(!online(s))return 0;var v=100,c=s.cpu_usage||0,m=s.mem_used_percent||0,d=s.disk_used_percent||0;if(c>70)v-=Math.min(30,c-70);if(m>80)v-=Math.min(25,(m-80)*1.25);if(d>85)v-=Math.min(15,d-85);return Math.max(0,Math.round(v))}
 function hcolor(v){return v>=80?'var(--success)':v>=60?'var(--warning)':'var(--danger)'}
-/* 指标自身的阈值色（不再借用健康分颜色：CPU 30% 不该因为整机健康低就变红） */
-function metricColor(v){return v>=90?'var(--danger)':v>=75?'var(--warning)':'var(--success)'}
-/* 延迟语义色：<100ms 优秀，<300 可接受，<800 偏高，其余异常 */
-function latColor(ms){return ms<0?'var(--danger)':ms<100?'var(--success)':ms<300?'#0ea5a4':ms<800?'var(--warning)':'var(--danger)'}
-/* 相对时间（最后心跳等） */
-function relAgo(ts){
-  if(!ts)return '—';
-  var t=typeof ts==='number'?ts:Date.parse(ts);
-  if(!t||isNaN(t)||t<978307200000)return '—'; // 零值时间（从未上报）与解析失败
-  var s=Math.max(0,Math.floor((Date.now()-t)/1000));
-  if(s<10)return '刚刚';if(s<60)return s+' 秒前';
-  var m=Math.floor(s/60);if(m<60)return m+' 分钟前';
-  var h=Math.floor(m/60);if(h<24)return h+' 小时前';
-  return Math.floor(h/24)+' 天前';
-}
-/* 是否有过心跳（区分「离线」与「等待接入」） */
-function hasHeartbeat(s){var t=s&&s.last_update?(typeof s.last_update==='number'?s.last_update:Date.parse(s.last_update)):0;return !!t&&!isNaN(t)&&t>=978307200000}
-/* 健康环（SVG）：比 conic 渐变更 crisp，数字居中 */
-function ringSVG(h,hc,size){
-  var r=15.5,c=(2*Math.PI*r).toFixed(1),p=Math.max(0,Math.min(100,h));
-  return '<svg class="nc-ring" width="'+size+'" height="'+size+'" viewBox="0 0 36 36"><circle cx="18" cy="18" r="'+r+'" fill="none" stroke="var(--surface-3)" stroke-width="3.2"/>'+
-  '<circle cx="18" cy="18" r="'+r+'" fill="none" stroke="'+hc+'" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="'+(p/100*c).toFixed(1)+' '+c+'" transform="rotate(-90 18 18)"/>'+
-  '<text x="18" y="19.5" text-anchor="middle" font-size="10.5" font-weight="800" fill="'+hc+'" font-family="var(--mono)">'+h+'</text></svg>';
-}
-/* 目标趋势心跳条（Uptime-Kuma 风格）：每根 = 1 分钟桶，颜色看成功率，高度看延迟 */
-function trendBars(trend){
-  if(!trend||!trend.length)return '<span class="card-sub">暂无趋势</span>';
-  var pts=trend.slice(-48),maxAvg=0;
-  pts.forEach(function(p){if(p.avg>maxAvg)maxAvg=p.avg});
-  if(maxAvg<=0)maxAvg=1;
-  return '<div class="hb" title="近 '+pts.length+' 分钟趋势">'+pts.map(function(p){
-    var col=p.rate>=95?'var(--success)':p.rate>=80?'var(--warning)':'var(--danger)';
-    var ht=p.avg>0?Math.max(22,Math.round(p.avg/maxAvg*100)):22;
-    return '<i style="height:'+ht+'%;background:'+col+'" title="'+esc(p.time)+' · 成功率 '+one(p.rate)+'% · 平均 '+(p.avg?one(p.avg)+' ms':'—')+'"></i>';
-  }).join('')+'</div>';
-}
 function one(v){return (Math.round((Number(v)||0)*10)/10).toFixed(1)}
 function cap(total,pct){if(!total||total<=0)return '—';return fmtBytes(total*(pct||0)/100)+' / '+fmtBytes(total)}
 function toast(msg,type){var t=$('toast');t.className='toast'+(type?' '+type:'');t.textContent=msg;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(function(){t.classList.remove('show')},2400)}
@@ -286,39 +250,32 @@ function renderFocus(){
 function nodeCardHTML(id,s){
   var on=online(s),h=health(s),hc=hcolor(h);
   var chips='';if(s.group)chips+='<span class="badge neutral">'+esc(s.group)+'</span>';
-  if(s.maintenance)chips+='<span class="badge warn">维护中</span>';if(s.alert_muted)chips+='<span class="badge neutral">已静音</span>';
+  if(s.maintenance)chips+='<span class="badge warn">维护中</span>';if(s.alert_muted)chips+='<span class="badge neutral">静音</span>';
   var m=function(k,label,val,total){
-    var c=metricColor(val||0);
-    return '<div class="ncm" data-metric="'+k+'"><div class="ncm-k">'+label+'<span class="ncm-v2" style="color:'+(on?c:'var(--text-3)')+'">'+(on?one(val)+'<small>%</small>':'—')+'</span></div>'+
-      '<div class="ncm-bar"><i style="width:'+(on?Math.min(100,val):0)+'%;background:'+(on?c:'var(--surface-3)')+'"></i></div>'+
-      '<div class="ncm-cap">'+(on&&total?cap(total,val):'&nbsp;')+'</div></div>';
+    return '<div class="ncm" data-metric="'+k+'"><div class="ncm-k"><i></i>'+label+'</div>'+
+      '<div class="ncm-v" style="color:'+(on?hc:'var(--text-3)')+'">'+(on?one(val)+'%':'—')+'</div>'+
+      '<div class="ncm-bar"><i style="width:'+(on?Math.min(100,val):0)+'%"></i></div>'+
+      '<div class="ncm-cap">'+(on&&total?cap(total,val):'')+'</div></div>';
   };
-  var foot;
-  if(on){
-    var pv=pingVal(s);
-    foot='<div class="nc-f"><label>下载</label><b>'+fmtBytes(s.net_in_speed)+'/s</b></div>'+
-      '<div class="nc-f"><label>上传</label><b>'+fmtBytes(s.net_out_speed)+'/s</b></div>'+
-      '<div class="nc-f"><label>负载 1m</label><b>'+(s.load1!==undefined?one(s.load1):'—')+'</b></div>'+
-      '<div class="nc-f"><label>延迟</label><b>'+pv+'</b></div>';
-  }else{
-    foot=hasHeartbeat(s)?'<div class="nc-offline">离线 · 最后心跳 '+relAgo(s.last_update)+'</div>':'<div class="nc-offline wait">等待接入 · 尚未收到首次心跳</div>';
-  }
-  return '<div class="node-card v2 '+(on?(h<60?'warning':''):'off')+'" data-id="'+esc(id)+'">'+
-    '<div class="nc-head"><span class="sdot '+(on?'on':'off')+'" title="'+(on?'在线':'离线')+'"></span>'+
+  return '<div class="node-card '+(on?'':h<60?'warning':'off')+'" data-id="'+esc(id)+'">'+
+    '<div class="nc-head"><span class="nc-health" style="--hv:'+h+';--hc:'+hc+'" title="健康分 '+h+'"><span>'+h+'</span></span>'+
       '<div class="nc-id"><div class="nc-name" onclick="openDetail(\''+escJs(id)+'\')">'+flag(s.country_code)+' '+esc(s.name||id)+'</div>'+
       '<div class="nc-meta">'+esc((s.os||'等待接入')+(s.ip&&s.ip!=='Hidden'?' · '+s.ip:''))+'</div></div>'+
-      '<div class="nc-ring-wrap" title="健康分 '+h+' / 100">'+ringSVG(on?h:0,on?hc:'var(--text-3)',38)+'</div></div>'+
+      statusBadge(on)+'</div>'+
     '<div class="nc-metrics">'+m('cpu','CPU',s.cpu_usage,0)+m('mem','内存',s.mem_used_percent,s.mem_total)+m('disk','磁盘',s.disk_used_percent,s.disk_total)+'</div>'+
-    '<div class="nc-foot2">'+foot+'</div>'+
-    (chips?'<div class="nc-chips">'+chips+'</div>':'')+
-    (on?'<div class="nc-up">已运行 '+fmtUptime(s.uptime)+'</div>':'')+'</div>';
+    '<div class="nc-foot">'+
+      '<span class="nc-f">↓ <b>'+fmtBytes(s.net_in_speed)+'</b>/s</span>'+
+      '<span class="nc-f">↑ <b>'+fmtBytes(s.net_out_speed)+'</b>/s</span>'+
+      '<span class="nc-f">⏱ <b>'+fmtUptime(s.uptime)+'</b></span>'+
+      '<span class="nc-f">📶 <b>'+pingVal(s)+'</b></span>'+
+    '</div>'+(chips?'<div style="margin-top:9px;display:flex;gap:5px;flex-wrap:wrap">'+chips+'</div>':'')+'</div>';
 }
 function pingVal(s){
   if(!s.ping_results)return '—';
   var ks=Object.keys(s.ping_results);if(!ks.length)return '—';
   var v=s.ping_results[ks[0]];
   if(v<0)return '<span style="color:var(--danger)">不可达</span>';
-  return '<span style="color:'+latColor(v)+'">'+v+' ms</span>';
+  return v+'ms';
 }
 function visibleIds(){
   var q=S.search.toLowerCase().trim();
@@ -361,16 +318,15 @@ function tableHTML(ids){
       '<td class="name" onclick="openDetail(\''+escJs(id)+'\')" style="cursor:pointer">'+flag(s.country_code)+' '+esc(s.name||id)+'<div class="card-sub" style="font-family:var(--mono);font-size:10px">'+esc(id)+'</div></td>'+
       '<td>'+statusBadge(on)+'</td>'+
       '<td><span class="badge '+(h>=80?'ok':h>=60?'warn':'err')+'">'+h+'</span></td>'+
-      '<td class="mono">'+one(s.cpu_usage)+'<span class="mini-bar" style="--hc:'+metricColor(s.cpu_usage||0)+'"><i style="width:'+Math.min(100,s.cpu_usage||0)+'%"></i></span></td>'+
-      '<td class="mono">'+one(s.mem_used_percent)+'<span class="mini-bar" style="--hc:'+metricColor(s.mem_used_percent||0)+'"><i style="width:'+Math.min(100,s.mem_used_percent||0)+'%"></i></span></td>'+
-      '<td class="mono">'+one(s.disk_used_percent)+'<span class="mini-bar" style="--hc:'+metricColor(s.disk_used_percent||0)+'"><i style="width:'+Math.min(100,s.disk_used_percent||0)+'%"></i></span></td>'+
+      '<td class="mono">'+one(s.cpu_usage)+'<span class="mini-bar" style="--hc:'+hcolor(h)+'"><i style="width:'+Math.min(100,s.cpu_usage||0)+'%"></i></span></td>'+
+      '<td class="mono">'+one(s.mem_used_percent)+'</td>'+
+      '<td class="mono">'+one(s.disk_used_percent)+'</td>'+
       '<td class="mono">'+fmtBytes(s.net_in_speed)+' / '+fmtBytes(s.net_out_speed)+'</td>'+
-      '<td class="mono">'+(on?pingVal(s):'<span style="color:var(--text-3)">'+relAgo(s.last_update)+'</span>')+'</td>'+
       '<td class="mono">'+fmtUptime(s.uptime)+'</td>'+
       '<td>'+(s.group?'<span class="badge neutral">'+esc(s.group)+'</span>':'—')+'</td></tr>';
   }).join('');
   return '<div class="table-wrap"><table class="data"><thead><tr>'+(CFG.isAdmin?'<th></th>':'')+
-    '<th>节点</th><th>状态</th><th>健康</th><th>CPU %</th><th>内存 %</th><th>磁盘 %</th><th>↓ / ↑</th><th>延迟</th><th>运行</th><th>分组</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
+    '<th>节点</th><th>状态</th><th>健康</th><th>CPU</th><th>内存</th><th>磁盘</th><th>↓ / ↑</th><th>运行</th><th>分组</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
 }
 function refreshGroupTree(){
   var box=$('sidebarGroups');if(!box)return;
@@ -507,17 +463,15 @@ function renderDetailTargets(id){
   var targets=S.targets.length?S.targets:Object.keys(results).map(function(t){return {target:t,alias:'',type:t.indexOf(':')>=0?'tcp':'icmp'}});
   $('detailTargetCount').textContent=targets.length+' 个目标';
   if(!targets.length){box.innerHTML='<div class="empty" style="padding:20px"><div class="t">暂无监控目标</div></div>';return}
-  var maxV=0;targets.forEach(function(t){var v=results[t.target];if(v&&v>maxV)maxV=v});
   box.innerHTML=targets.map(function(t){
     var v=results[t.target];
     var state,color,txt;
     if(v===undefined){state='无数据';color='var(--text-3)';txt='—'}
     else if(v<0){state='不可达';color='var(--danger)';txt='失败'}
-    else{state='正常';color=latColor(v);txt=v+' ms'}
-    var bar=(v!==undefined&&v>=0&&maxV>0)?'<span class="lat-bar"><i style="width:'+Math.max(4,Math.round(v/maxV*100))+'%;background:'+color+'"></i></span>':'<span class="lat-bar"></span>';
+    else{state='正常';color='var(--success)';txt=v+' ms'}
     return '<div class="field-row"><div class="field-row-main"><b>'+esc(t.alias||t.target)+'</b> <span class="badge '+(t.enabled===false?'neutral':'brand')+'">'+esc((t.type||'').toUpperCase())+'</span>'+
       '<small class="mono">'+esc(t.target)+'</small></div>'+
-      '<div class="field-row-ctl">'+bar+'<span class="badge" style="color:'+color+';background:transparent"><i style="background:'+color+'"></i>'+state+'</span><b style="font-family:var(--mono);color:'+color+';min-width:58px;text-align:right">'+txt+'</b></div></div>';
+      '<div class="field-row-ctl"><span class="badge" style="color:'+color+';background:transparent"><i style="background:'+color+'"></i>'+state+'</span><b style="font-family:var(--mono);color:'+color+';min-width:58px;text-align:right">'+txt+'</b></div></div>';
   }).join('');
 }
 
@@ -796,24 +750,21 @@ function runTargetBulk(action){
 }
 function renderTargetsTable(){
   var hs=visibleTargets();
-  if(!hs.length){$('targetBody').innerHTML='<tr><td colspan="10" class="empty"><div class="ic">🎯</div><div class="t">没有匹配的目标</div><div class="s">点击「新建目标」或从模板快速添加</div></td></tr>';return}
+  if(!hs.length){$('targetBody').innerHTML='<tr><td colspan="9" class="empty"><div class="ic">🎯</div><div class="t">没有匹配的目标</div><div class="s">点击「新建目标」或从模板快速添加</div></td></tr>';return}
   $('targetBody').innerHTML=hs.map(function(h){
     var healthy=h.enabled&&h.nodes_down===0&&h.success_rate>=95;
-    var st=h.enabled?(healthy?'<span class="badge ok"><i class="pulse-i"></i>可达</span>':'<span class="badge warn"><i></i>异常</span>'):'<span class="badge neutral">已停用</span>';
+    var st=h.enabled?(healthy?'<span class="badge ok"><i></i>可达</span>':'<span class="badge warn"><i></i>异常</span>'):'<span class="badge neutral">已停用</span>';
     var nodes=h.nodes_up+h.nodes_down+h.no_data;
     var rate=h.samples?one(h.success_rate)+'%':'—';
     var rc=h.samples?(h.success_rate>=95?'var(--success)':h.success_rate>=80?'var(--warning)':'var(--danger)'):'var(--text-3)';
-    var rateCell=h.samples?'<div class="rate-cell"><b style="color:'+rc+'">'+rate+'</b><span class="rate-bar"><i style="width:'+Math.min(100,h.success_rate)+'%;background:'+rc+'"></i></span></div>':'—';
-    var delayCell=h.avg_delay?'<b style="color:'+latColor(h.avg_delay)+'">'+one(h.avg_delay)+'</b> <span class="card-sub">/ '+one(h.p95_delay)+' ms</span>':'—';
     return '<tr'+(targetSel.has(h.target)?' style="background:var(--brand-soft)"':'')+'>'+
       '<td><input type="checkbox" class="target-pick t-check" value="'+esc(h.target)+'"'+(targetSel.has(h.target)?' checked':'')+' onchange="updateTargetPick(this)"></td>'+
       '<td class="name"><div style="cursor:pointer" onclick="showTargetDetail(\''+escJs(h.target)+'\')">'+esc(h.alias||h.target)+'</div><div class="card-sub mono" style="font-size:10px">'+esc(h.target)+'</div></td>'+
       '<td>'+targetTypeBadge(h.type)+'</td>'+
       '<td>'+(h.group?'<span class="badge brand">'+esc(h.group)+'</span>':'—')+'</td>'+
       '<td>'+st+' <span class="card-sub">'+h.nodes_up+'/'+nodes+'</span>'+(h.nodes_down?'<span class="card-sub" style="color:var(--danger)"> '+h.nodes_down+' 不可达</span>':'')+'</td>'+
-      '<td class="mono">'+rateCell+'</td>'+
-      '<td>'+trendBars(h.trend)+'</td>'+
-      '<td class="mono">'+delayCell+'</td>'+
+      '<td class="mono" style="color:'+rc+';font-weight:700">'+rate+'</td>'+
+      '<td class="mono">'+(h.avg_delay?one(h.avg_delay)+' / '+one(h.p95_delay)+' ms':'—')+'</td>'+
       '<td class="mono">'+h.samples+'</td>'+
       '<td><div style="display:flex;gap:5px;flex-wrap:wrap">'+
         '<label class="switch" title="启用/停用"><input type="checkbox" '+(h.enabled?'checked':'')+' onchange="toggleTarget(\''+escJs(h.target)+'\',this.checked)"><span class="track" style="width:30px;height:17px"><i style="top:2px;left:2px;width:11px;height:11px"></i></span></label>'+

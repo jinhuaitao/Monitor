@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -413,9 +412,7 @@ func findAsset(info *ReleaseInfo, name string) *ReleaseAsset {
 	return nil
 }
 
-// hasUpdate 判断远端是否比本地新（本地为 dev 时始终提示可更新）。
-// 只升不降：旧实现用字符串不等判断，远端比本地旧（回滚过的 Release、
-// 镜像缓存了旧版本）时也会被判成「有更新」并触发一次降级替换。
+// hasUpdate 判断远端是否比本地新（本地为 dev 时始终提示可更新）
 func hasUpdate(local, remote string) bool {
 	if remote == "" {
 		return false
@@ -423,54 +420,7 @@ func hasUpdate(local, remote string) bool {
 	if local == "" || local == "dev" || local == "unknown" {
 		return true
 	}
-	return compareVersionStrings(local, remote) < 0
-}
-
-// compareVersionStrings 比较版本字符串，返回 -1 / 0 / 1。
-// 覆盖本项目的两种版本形态：日期版 2026.11.30-<hash> 与语义版 v1.2.3。
-// 只比较点分数字段（日期版取 - 之前的日期部分）；数字段相等即视为同版，
-// 哈希不同不构成更新（同一天多次构建无法定序，宁可不自动降/升）。
-func compareVersionStrings(a, b string) int {
-	pa, pb := versionNums(a), versionNums(b)
-	if pa == nil || pb == nil {
-		return strings.Compare(strings.TrimSpace(a), strings.TrimSpace(b))
-	}
-	for i := 0; i < len(pa) && i < len(pb); i++ {
-		if pa[i] != pb[i] {
-			if pa[i] < pb[i] {
-				return -1
-			}
-			return 1
-		}
-	}
-	switch {
-	case len(pa) < len(pb):
-		return -1
-	case len(pa) > len(pb):
-		return 1
-	}
-	return 0
-}
-
-// versionNums 提取版本开头的点分数字段；首段不是数字时返回 nil
-func versionNums(v string) []int {
-	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
-	if i := strings.Index(v, "-"); i >= 0 {
-		v = v[:i]
-	}
-	parts := strings.Split(v, ".")
-	nums := make([]int, 0, len(parts))
-	for _, part := range parts {
-		n, err := strconv.Atoi(part)
-		if err != nil {
-			return nil
-		}
-		nums = append(nums, n)
-	}
-	if len(nums) == 0 {
-		return nil
-	}
-	return nums
+	return strings.TrimSpace(local) != strings.TrimSpace(remote)
 }
 
 // ================= 下载 =================
@@ -949,8 +899,7 @@ func buildUpdateCommand(node Node) *UpdateCommand {
 	}
 	return &UpdateCommand{
 		Version: node.PendingUpdate,
-		// 带上节点 id：下载端据此按每节点 Token 校验（见 routes.go 的 /api/agent/binary）
-		URL:    "/api/agent/binary?arch=" + arch + "&id=" + node.AgentID,
-		SHA256: sha,
+		URL:     "/api/agent/binary?arch=" + arch,
+		SHA256:  sha,
 	}
 }

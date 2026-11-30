@@ -41,13 +41,6 @@ function health(s) {
   return Math.max(0, sc);
 }
 function hcolor(h) { return h >= 80 ? 'var(--success)' : h >= 60 ? 'var(--warning)' : 'var(--danger)' }
-function metricColor(v) { return v >= 90 ? 'var(--danger)' : v >= 75 ? 'var(--warning)' : 'var(--success)' }
-function ringSVG(h, hc, size) {
-  var r = 15.5, c = (2 * Math.PI * r).toFixed(1), p = Math.max(0, Math.min(100, h));
-  return '<svg class="nc-ring" width="' + size + '" height="' + size + '" viewBox="0 0 36 36"><circle cx="18" cy="18" r="' + r + '" fill="none" stroke="var(--surface-3)" stroke-width="3.2"/>' +
-    '<circle cx="18" cy="18" r="' + r + '" fill="none" stroke="' + hc + '" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="' + (p / 100 * c).toFixed(1) + ' ' + c + '" transform="rotate(-90 18 18)"/>' +
-    '<text x="18" y="19.5" text-anchor="middle" font-size="10.5" font-weight="800" fill="' + hc + '" font-family="var(--mono)">' + h + '</text></svg>';
-}
 
 /* ---------- 主题与背景 ---------- */
 function applyTheme(t) {
@@ -95,24 +88,23 @@ function renderKpi(d) {
 function nodeCard(id, s) {
   var on = isOn(s), h = health(s), hc = hcolor(h);
   var bar = function (label, val, total) {
-    var c = metricColor(val || 0);
-    return '<div class="ncm"><div class="ncm-k">' + label + '<span class="ncm-v2" style="color:' + (on ? c : 'var(--text-3)') + '">' + (on ? one(val) + '<small>%</small>' : '—') + '</span></div>' +
-      '<div class="ncm-bar"><i style="width:' + (on ? Math.min(100, val) : 0) + '%;background:' + (on ? c : 'var(--surface-3)') + '"></i></div>' +
-      '<div class="ncm-cap">' + (on && total ? fmtBytes(total) : '&nbsp;') + '</div></div>';
+    return '<div class="ncm"><div class="ncm-k"><i></i>' + label + '</div>' +
+      '<div class="ncm-v" style="color:' + (on ? hc : 'var(--text-3)') + '">' + (on ? one(val) + '%' : '—') + '</div>' +
+      '<div class="ncm-bar"><i style="width:' + (on ? Math.min(100, val) : 0) + '%"></i></div>' +
+      '<div class="ncm-cap">' + (on && total ? fmtBytes(total) : '') + '</div></div>';
   };
   var chips = '';
   if (s.group) chips += '<span class="badge neutral">' + esc(s.group) + '</span>';
   if (s.maintenance) chips += '<span class="badge warn">维护中</span>';
-  return '<div class="node-card v2 ' + (on ? '' : 'off') + '" data-id="' + esc(id) + '" title="点击查看详情">' +
-    '<div class="nc-head"><span class="sdot ' + (on ? 'on' : 'off') + '"></span>' +
+  return '<div class="node-card ' + (on ? '' : 'off') + '" data-id="' + esc(id) + '" title="点击查看详情">' +
+    '<div class="nc-head"><span class="nc-health" style="--hv:' + h + ';--hc:' + hc + '" title="健康分 ' + h + '"><span>' + h + '</span></span>' +
     '<div class="nc-id"><div class="nc-name">' + flag(s.country_code) + ' ' + esc(s.name || id) + '</div>' +
-    '<div class="nc-meta">' + esc(s.os || '等待接入') + '</div></div>' +
-    '<div class="nc-ring-wrap" title="健康分 ' + h + ' / 100">' + ringSVG(on ? h : 0, on ? hc : 'var(--text-3)', 38) + '</div></div>' +
+    '<div class="nc-meta">' + esc(s.os || '等待接入') + '</div></div>' + chips +
+    '<div style="flex:1"></div>' +
+    '<span class="badge ' + (on ? 'ok' : 'err') + '">' + (on ? '在线' : '离线') + '</span></div>' +
     '<div class="nc-metrics">' + bar('CPU', s.cpu_usage) + bar('内存', s.mem_used_percent, s.mem_total) + bar('磁盘', s.disk_used_percent, s.disk_total) + '</div>' +
-    '<div class="nc-foot2"><div class="nc-f"><label>下载</label><b>' + fmtBytes(s.net_in_speed) + '/s</b></div>' +
-    '<div class="nc-f"><label>上传</label><b>' + fmtBytes(s.net_out_speed) + '/s</b></div>' +
-    '<div class="nc-f"><label>运行</label><b>' + (on ? fmtUptime(s.uptime) : '—') + '</b></div></div>' +
-    (chips ? '<div class="nc-chips">' + chips + '</div>' : '') +
+    '<div class="nc-foot"><span class="mono" style="font-size:11px;color:var(--text-3)">↑ ' + fmtBytes(s.net_out_speed) + '/s · ↓ ' + fmtBytes(s.net_in_speed) + '/s</span>' +
+    '<span style="font-size:11px;color:var(--text-3)">运行 ' + (on ? fmtUptime(s.uptime) : '—') + '</span></div>' +
     '</div>';
 }
 

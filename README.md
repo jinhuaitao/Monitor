@@ -63,7 +63,7 @@ Hub Monitor 是一款基于 Go + Gin + GORM 开发的轻量级、高性能服务
 | `silence.go` | 告警静默规则 |
 | `diagnostics.go` | 系统健康自检 |
 | `pwa.go` | PWA manifest / Service Worker / 运行时图标 |
-| `core_test.go` / `refactor_test.go` | 单元测试（31 个） |
+| `core_test.go` | 单元测试（25 个） |
 
 **前端（`assets/web/`，HTML/CSS/JS 三分离）**
 
@@ -159,15 +159,6 @@ export SESSION_KEY_FILE=/run/secrets/monitor_session_key
 
 - **面板自更新**:下载新版二进制,SHA256 与 ELF 校验通过后替换自身并重启(Docker 环境请改用 `docker compose pull && up -d`);
 - **客户端更新**:先“同步最新版本”缓存各架构二进制,再向单个或全部节点一键下发更新指令。
-
-## 🔒 安全与工程化说明（重构）
-
-- **每节点独立 Token**：新建节点会生成专属 Token（库里只存哈希）。存量老节点继续用全局 Token 上报，在节点管理里对单个节点「轮换 Token」并按返回的新安装命令更新该节点后，即切换为专属 Token，全局 Token 不能再冒充它。
-- **游客访问口径**：单节点的历史曲线与 SLA 明细仅管理员可见；目标健康走与节点列表相同的游客开关；全站概览/分析为不含节点身份的聚合值，保持公开。
-- **私网探测开关**：探测目标与 Webhook 默认拦截私网/保留地址（含 169.254.169.254 与整数/十六进制写法）。监控内网机器时，在设置里开启 `allow_private_probes`（管理员接口 `/api/settings/allow_private_probes`）后放行，并会随心跳下发给 Agent。
-- **配置密钥加密**：Telegram Token、Webhook、全局 Token 在数据库中以 AES-256-GCM 加密存储（密钥由会话密钥派生，老库明文会在首次启动时自动迁移）。若会话密钥只存于同一数据库，整库泄露时仍可解开，介意者请用 `SESSION_KEY` / `SESSION_KEY_FILE` 从库外注入。
-- **安装校验 fail-closed**：`install.sh` 与面板安装命令在拿不到 SHA256 校验值或缺少校验工具时直接中止，不再跳过校验继续安装；面板更新判断只升不降。
-- **CI 门禁**：GitHub Actions 先跑 `go vet` + `go test`，不通过不构建不发布；依赖由 Dependabot 每周检查。
 
 ## 🛠️ 开发构建
 
