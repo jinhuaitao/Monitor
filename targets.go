@@ -130,6 +130,11 @@ type targetTrendPoint struct {
 func registerTargetRoutes(api *gin.RouterGroup) {
 	// 公开：每个目标的实时健康（首页/目标页都要用）
 	api.GET("/targets/health", func(c *gin.Context) {
+		// 目标清单与逐节点成败属于节点数据，走聚合档口径（见 guest_access.go）
+		if !canViewNodeData(c) {
+			c.JSON(200, gin.H{"items": []TargetHealth{}, "count": 0})
+			return
+		}
 		globalConfig.RLock()
 		targets := make([]PingTargetConfig, len(globalConfig.PingTargets))
 		copy(targets, globalConfig.PingTargets)
@@ -212,6 +217,27 @@ func registerTargetProbeRoutes(auth *gin.RouterGroup) {
 			"ok": ok, "delay_ms": ms, "detail": detail,
 			"target": req.Target, "type": req.Type,
 		})
+	})
+}
+
+// registerPrivateProbeRoutes 私网探测开关（管理员）：打开后私网/保留
+// 地址的探测目标与 Webhook 放行，经心跳下发 Agent（见 private_probe.go）。
+func registerPrivateProbeRoutes(auth *gin.RouterGroup) {
+	auth.GET("/settings/allow_private_probes", func(c *gin.Context) {
+		c.JSON(200, gin.H{"enabled": allowPrivateProbes()})
+	})
+	auth.POST("/settings/allow_private_probes", func(c *gin.Context) {
+		en := c.PostForm("enabled") == "1"
+		v := "0"
+		if en {
+			v = "1"
+		}
+		saveConfig("allow_private_probes", v)
+		globalConfig.Lock()
+		globalConfig.AllowPrivateProbes = en
+		globalConfig.Unlock()
+		audit(c, "allow_private_probes", "", "允许私网探测开关："+v, true)
+		c.Status(200)
 	})
 }
 

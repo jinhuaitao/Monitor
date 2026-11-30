@@ -27,6 +27,12 @@ func probeTarget(t PingTargetConfig) (int64, string) {
 		timeout = 2 * time.Second
 	}
 
+	// 私网/保留地址默认拦截（防经探测打内网与云元数据），
+	// 管理员打开 allow_private_probes 后放行（见 private_probe.go）。
+	if isPrivateHost(targetHost(t)) && !allowPrivateProbes() {
+		return -1, "目标为私网/保留地址，已拦截（如需监控内网请在设置中开启「允许私网探测」）"
+	}
+
 	switch t.Type {
 	case "http", "https":
 		return probeHTTP(t.Target, timeout, t.Expect, t.Insecure)
