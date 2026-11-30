@@ -37,10 +37,14 @@ func runServer(port string) {
 		panic(err)
 	}
 
-	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{}, &NodeStatusSample{}, &MaintenanceWindow{}, &AlertSilence{}, &NotificationLog{})
+	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{}, &NodeStatusSample{}, &AlertSilence{}, &NotificationLog{})
+	// 维护窗口功能已下线：旧版本数据库可能残留这张表，启动时删除
+	if err := db.Exec("DROP TABLE IF EXISTS maintenance_windows").Error; err != nil {
+		log.Printf("删除维护窗口表失败: %v", err)
+	}
 	loadGlobalConfig()
 	go monitorAlerts()
-	go cleanupMaintenance()
+	go runCleanupLoop()
 
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
@@ -649,7 +653,6 @@ func runServer(port string) {
 			registerDiagnosticRoutes(auth)
 			// 事件流与告警批量操作（详见 events.go）
 			registerEventRoutes(auth)
-			registerMaintenanceRoutes(auth)
 			registerSilenceRoutes(auth)
 			registerTargetAuthRoutes(auth)
 			registerTargetProbeRoutes(auth)

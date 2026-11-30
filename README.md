@@ -58,14 +58,13 @@ Hub Monitor 是一款基于 Go + Gin + GORM 开发的轻量级、高性能服务
 | `update.go` | 版本检查、面板自更新、客户端批量更新 |
 | `api_extra.go` | 首页聚合指标 |
 | `analytics.go` | 历史聚合、SLA 统计、在线状态采样 |
-| `maintenance.go` | 维护窗口判定与管理 |
 | `events.go` | 统一事件流、告警批量确认 |
 | `targets.go` | 目标可用性聚合、失败采样去重写库、分位数、连通性测试 |
 | `probe.go` | 探测原语（ICMP/TCP/HTTP/HTTPS），面板与 Agent 共用 |
 | `silence.go` | 告警静默规则 |
 | `diagnostics.go` | 系统健康自检 |
 | `pwa.go` | PWA manifest / Service Worker / 运行时图标 |
-| `core_test.go` | 单元测试（28 个） |
+| `core_test.go` | 单元测试（25 个） |
 
 **前端（`assets/web/`，HTML/CSS/JS 三分离）**
 
@@ -165,7 +164,7 @@ export SESSION_KEY_FILE=/run/secrets/monitor_session_key
 ## 🛠️ 开发构建
 
 ```bash
-# 运行单元测试（覆盖版本比较、维护窗口判定、健康评分、输入清洗、token 比较等）
+# 运行单元测试（覆盖版本比较、健康评分、输入清洗、token 比较、静默规则、IPv6 探测等）
 go test ./...
 
 # 构建

@@ -1295,11 +1295,12 @@ func cleanupExpiredAudit() int64 {
 	return res.RowsAffected
 }
 
-// cleanupMaintenance 后台维护循环。
+// runCleanupLoop 后台清理循环。
 //
 // 拆成两个频率：登录失败计数需要勤快清理（内存里的短期状态），
 // 历史数据清理没必要每分钟都去扫一遍整张表。
-func cleanupMaintenance() {
+// 名称中的「维护」仅指日常维护任务，与已下线的维护窗口功能无关。
+func runCleanupLoop() {
 	pruneTicker := time.NewTicker(5 * time.Minute)
 	hourTicker := time.NewTicker(time.Hour)
 	minuteTicker := time.NewTicker(time.Minute)
