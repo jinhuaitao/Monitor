@@ -427,31 +427,53 @@ function loadDetailCharts(id){
   Object.keys(detailCharts).forEach(function(k){detailCharts[k].destroy()});detailCharts={};
   fetch('/api/history/full?id='+encodeURIComponent(id)).then(function(r){return r.json()}).then(function(d){
     var dark=document.documentElement.getAttribute('data-theme')==='dark';
-    var prep=function(list){var r=(list||[]).slice().reverse();return {l:r.map(function(x){return new Date(x.time).toLocaleTimeString()}),v:r.map(function(x){return x.val})}};
+    // 历史接口实际按时间升序返回；旧代码 reverse 后时间轴反向（最新在左），
+    // 这里统一按时间戳排序，不再依赖接口顺序
+    var byTime=function(a,b){return new Date(a.time)-new Date(b.time)};
+    var prep=function(list){var r=(list||[]).slice().sort(byTime);return {l:r.map(function(x){return new Date(x.time).toLocaleTimeString()}),v:r.map(function(x){return x.val})}};
     var cpu=prep(d.cpu);
     detailCharts.cpu=new Chart($('dChartCpu').getContext('2d'),{type:'line',data:{labels:cpu.l,datasets:[{label:'CPU %',data:cpu.v,borderColor:'#2563eb',borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:'rgba(37,99,235,.08)'}]},options:chartOpt(dark,100)});
-    // 按目标分组：早期所有目标混成一条线，多目标时曲线完全失真
-    var pings=(d.ping||[]).slice().reverse();
+    // 延迟趋势：统一时间轴 + 有限向前填充。
+    // 各目标的探测时间戳不完全一致，若只按原始时间点对齐，
+    // 悬停任一时刻时其余目标多为 null，tooltip 只能显示一两条；
+    // 对 90s 内（约 3 个探测轮次）的最近样本向前填充后，
+    // 鼠标移到任意位置都能看到所有监控目标在该时刻的结果。
+    var pings=(d.ping||[]).slice().sort(byTime);
     var byTarget={};
     pings.forEach(function(x){
       var k=x.target||'默认目标';
-      if(!byTarget[k])byTarget[k]={};
-      var t=new Date(x.time).getTime();
-      byTarget[k][t]=x.val;
+      if(!byTarget[k])byTarget[k]=[];
+      byTarget[k].push({t:new Date(x.time).getTime(),v:x.val});
     });
     var times=[];
-    Object.keys(byTarget).forEach(function(k){Object.keys(byTarget[k]).forEach(function(t){if(times.indexOf(+t)<0)times.push(+t)})});
+    Object.keys(byTarget).forEach(function(k){byTarget[k].forEach(function(p){if(times.indexOf(p.t)<0)times.push(p.t)})});
     times.sort(function(a,b){return a-b});
+    var GAP=90*1000;
     var palette=['#059669','#2563eb','#d97706','#7c3aed','#dc2626','#0891b2','#ec4899'];
     var ds=Object.keys(byTarget).sort().map(function(k,i){
       var alias=k;
       for(var j=0;j<S.targets.length;j++){if(S.targets[j].target===k&&S.targets[j].alias){alias=S.targets[j].alias;break}}
-      return {label:alias,data:times.map(function(t){return byTarget[k][t]!==undefined?byTarget[k][t]:null}),
+      var arr=byTarget[k],data=[],cur=null;
+      for(var p=0,q=0;p<times.length;p++){
+        var t=times[p];
+        while(q<arr.length&&arr[q].t<=t){cur=arr[q];q++}
+        data.push(cur&&(t-cur.t)<=GAP?cur.v:null);
+      }
+      return {label:alias,data:data,
         borderColor:palette[i%palette.length],borderWidth:2,pointRadius:0,pointHoverRadius:3,spanGaps:true,tension:.35};
     });
+    var pingOpt=chartOpt(dark);
+    pingOpt.plugins.tooltip={callbacks:{
+      title:function(items){return items.length?items[0].label:''},
+      label:function(ctx){
+        var v=ctx.parsed.y;
+        if(v===null||v===undefined)return null;
+        return (ctx.dataset.label||'')+': '+(v<0?'不可达':v+' ms');
+      }
+    }};
     detailCharts.ping=new Chart($('dChartPing').getContext('2d'),{type:'line',
       data:{labels:times.map(function(t){return new Date(t).toLocaleTimeString()}),datasets:ds},
-      options:chartOpt(dark)});
+      options:pingOpt});
     // 系统负载与进程数
     var mkSimple=function(list,color,label){
       var r=(list||[]).slice();
@@ -480,12 +502,14 @@ function renderAnalytics(){
   if(!id){loadOverviewHistory();loadSLA(true);return}
   fetch('/api/history/full?id='+encodeURIComponent(id)).then(function(r){return r.json()}).then(function(d){
     var dark=document.documentElement.getAttribute('data-theme')==='dark';
-    var prep=function(l){var r=(l||[]).slice().reverse();return {l:r.map(function(x){return new Date(x.time).toLocaleTimeString()}),v:r.map(function(x){return x.val})}};
+    // 与详情抽屉一致：按时间升序排序，不依赖接口返回顺序
+    var byTime=function(a,b){return new Date(a.time)-new Date(b.time)};
+    var prep=function(l){var r=(l||[]).slice().sort(byTime);return {l:r.map(function(x){return new Date(x.time).toLocaleTimeString()}),v:r.map(function(x){return x.val})}};
     [['chartCpu',d.cpu,'#2563eb','CPU %'],['chartMem',d.mem,'#7c3aed','内存 %'],['chartDisk',d.disk,'#d97706','磁盘 %']].forEach(function(c){
       var p=prep(c[1]);if(S.charts[c[0]])S.charts[c[0]].destroy();
       S.charts[c[0]]=new Chart($(c[0]).getContext('2d'),{type:'line',data:{labels:p.l,datasets:[{label:c[3],data:p.v,borderColor:c[2],borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:c[2]+'18'}]},options:chartOpt(dark,100)});
     });
-    var ps=(d.ping||[]).slice().reverse();
+    var ps=(d.ping||[]).slice().sort(byTime);
     if(S.charts.chartPing)S.charts.chartPing.destroy();
     S.charts.chartPing=new Chart($('chartPing').getContext('2d'),{type:'line',data:{labels:ps.map(function(x){return new Date(x.time).toLocaleTimeString()}),datasets:[{label:'延迟 ms',data:ps.map(function(x){return x.val}),borderColor:'#059669',borderWidth:2,pointRadius:0,tension:.35}]},options:chartOpt(dark)});
   }).catch(function(){});

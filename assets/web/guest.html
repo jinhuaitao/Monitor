@@ -26,9 +26,21 @@
 .guest-foot{margin-top:34px;padding-top:16px;border-top:1px solid var(--border);
   display:flex;justify-content:space-between;align-items:center;color:var(--text-3);font-size:12px;flex-wrap:wrap;gap:10px}
 @media (max-width:640px){.guest-topbar{padding:12px 14px}.guest-main{padding:16px 12px 32px}}
+/* 节点卡片可点击查看详情 */
+#guestPage .node-card{cursor:pointer;transition:box-shadow .15s,transform .15s}
+#guestPage .node-card:hover{box-shadow:var(--sh-2);transform:translateY(-1px)}
+.gd-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--border);font-size:12.5px}
+.gd-row:last-child{border-bottom:none}
+.gd-row .k{color:var(--text-3);flex-shrink:0}
+.gd-row .v{font-weight:600;text-align:right;word-break:break-all}
+.gd-bar{margin-bottom:12px}
+.gd-bar:last-child{margin-bottom:0}
+.gd-bar-top{display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:4px}
+.gd-bar-top span{color:var(--text-3)}
+.gd-bar-top b{color:var(--text-1)}
 </style>
 </head>
-<body>
+<body id="guestPage">
 <div id="bg-layer"></div>
 
 <!-- ========== 游客顶栏 ========== -->
@@ -64,6 +76,21 @@
     <span>Powered by Hub Monitor · {{ .Version }}</span>
   </footer>
 </main>
+
+<!-- ========== 节点详情抽屉（只读 · 脱敏） ========== -->
+<div class="drawer-wrap" id="gDetail">
+  <div class="drawer-mask" id="gDetailMask"></div>
+  <div class="drawer">
+    <div class="drawer-head">
+      <div style="min-width:0">
+        <div id="gDetailTitle" style="font-size:16px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">—</div>
+        <div id="gDetailSub" style="font-size:11px;color:var(--text-3);margin-top:3px">—</div>
+      </div>
+      <button class="btn btn-sm btn-ghost" id="gDetailClose" title="关闭">✕</button>
+    </div>
+    <div class="drawer-body" id="gDetailBody"></div>
+  </div>
+</div>
 
 <script>
 /* 游客页配置注入（来自 Go 模板），guest.js 依赖 window.GCFG */

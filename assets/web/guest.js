@@ -95,7 +95,7 @@ function nodeCard(id, s) {
   var chips = '';
   if (s.group) chips += '<span class="badge neutral">' + esc(s.group) + '</span>';
   if (s.maintenance) chips += '<span class="badge warn">维护中</span>';
-  return '<div class="node-card ' + (on ? '' : 'off') + '">' +
+  return '<div class="node-card ' + (on ? '' : 'off') + '" data-id="' + esc(id) + '" title="点击查看详情">' +
     '<div class="nc-head"><span class="nc-health" style="--hv:' + h + ';--hc:' + hc + '" title="健康分 ' + h + '"><span>' + h + '</span></span>' +
     '<div class="nc-id"><div class="nc-name">' + flag(s.country_code) + ' ' + esc(s.name || id) + '</div>' +
     '<div class="nc-meta">' + esc(s.os || '等待接入') + '</div></div>' + chips +
@@ -109,7 +109,8 @@ function nodeCard(id, s) {
 
 function renderNodes(stats) {
   if (!G.guestNodes) return;
-  var list = Object.keys(stats || {}).map(function (id) { return { id: id, s: stats[id] } })
+  gData = stats || {};
+  var list = Object.keys(gData).map(function (id) { return { id: id, s: gData[id] } })
     .sort(function (a, b) { return health(b.s) - health(a.s) });
   var onCnt = list.filter(function (x) { return isOn(x.s) }).length;
   var sub = $('gNodeSub'); if (sub) sub.textContent = list.length + ' 台 · ' + onCnt + ' 在线';
@@ -120,10 +121,97 @@ function renderNodes(stats) {
   $('gNodes').innerHTML = '<div class="node-grid">' + list.map(function (x) { return nodeCard(x.id, x.s) }).join('') + '</div>';
 }
 
+/* ---------- 节点详情抽屉 ----------
+   安全边界：仅展示脱敏后的运行指标。
+   IP / MAC / 网卡地址 / 主机名 / 磁盘分区路径 等网络与主机身份信息一律不显示，
+   其中 IP/MAC/地址后端本就返回哨兵值或空串，前端也不渲染对应字段。 */
+var gData = {};
+var gDetailOpen = false;
+var detailId = null;
+
+function fmtTs(ts) {
+  ts = Number(ts) || 0; if (!ts) return '—';
+  var d = new Date(ts * 1000);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function fmtDate(t) {
+  if (!t) return '—';
+  var d = new Date(t); if (isNaN(d.getTime())) return '—';
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function gdRow(k, v) {
+  return '<div class="gd-row"><span class="k">' + k + '</span><span class="v">' + v + '</span></div>';
+}
+function gdBar(label, val, total, on) {
+  var pct = on ? Math.min(100, Number(val) || 0) : 0;
+  var col = on ? hcolor(100 - pct) : 'var(--text-3)';
+  return '<div class="gd-bar"><div class="gd-bar-top"><span>' + label + '</span><b style="color:' + (on ? col : 'var(--text-3)') + '">' + (on ? one(val) + '%' : '—') + '</b></div>' +
+    '<div class="ncm-bar"><i style="width:' + pct + '%"></i></div>' +
+    '<div style="font-size:10.5px;color:var(--text-3);margin-top:3px">' + (on && total ? fmtBytes(total) : '') + '</div></div>';
+}
+
+function renderGuestDetail() {
+  var s = gData[detailId];
+  if (!s) { closeGuestDetail(); return; }
+  var on = isOn(s), h = health(s);
+  var hc = hcolor(h);
+  $('gDetailTitle').innerHTML = flag(s.country_code) + ' ' + esc(s.name || detailId);
+  var subs = [];
+  if (s.os) subs.push(esc(s.os));
+  if (s.arch) subs.push(esc(s.arch));
+  subs.push(on ? '在线' : '离线');
+  $('gDetailSub').textContent = subs.join(' · ');
+
+  var rows = '';
+  rows += gdRow('当前状态', '<span class="badge ' + (on ? 'ok' : 'err') + '">' + (on ? '在线' : '离线') + '</span>');
+  rows += gdRow('健康评分', '<b style="color:' + hc + '">' + h + ' / 100</b>');
+  if (s.version) rows += gdRow('Agent 版本', esc(s.version));
+  if (s.cpu_model) rows += gdRow('CPU 型号', esc(s.cpu_model));
+  if (s.cpu_cores) rows += gdRow('CPU 核心数', s.cpu_cores + ' 核');
+  rows += gdRow('实时网速', '↓ ' + fmtBytes(s.net_in_speed) + '/s · ↑ ' + fmtBytes(s.net_out_speed) + '/s');
+  if (s.net_total_in || s.net_total_out) rows += gdRow('累计流量', '↓ ' + fmtBytes(s.net_total_in) + ' · ↑ ' + fmtBytes(s.net_total_out));
+  if (on && s.uptime) rows += gdRow('持续运行', fmtUptime(s.uptime));
+  if (s.load1 !== undefined && (s.load1 || s.load5 || s.load15)) rows += gdRow('系统负载', one(s.load1) + ' / ' + one(s.load5) + ' / ' + one(s.load15));
+  if (s.process_count) rows += gdRow('进程数', s.process_count);
+  if (s.timezone) rows += gdRow('时区', esc(s.timezone));
+  if (s.group) rows += gdRow('节点分组', '<span class="badge neutral">' + esc(s.group) + '</span>');
+  if (s.maintenance) rows += gdRow('维护模式', '<span class="badge warn">维护中</span>');
+  rows += gdRow('最后心跳', fmtDate(s.last_update));
+  if (s.boot_time) rows += gdRow('本次开机', fmtTs(s.boot_time));
+
+  $('gDetailBody').innerHTML =
+    '<div style="margin-bottom:14px">' + gdBar('CPU 使用率', s.cpu_usage, 0, on) +
+    gdBar('内存使用率', s.mem_used_percent, s.mem_total, on) +
+    gdBar('磁盘使用率', s.disk_used_percent, s.disk_total, on) + '</div>' + rows;
+}
+
+function openGuestDetail(id) {
+  if (!gData[id]) return;
+  detailId = id;
+  gDetailOpen = true;
+  renderGuestDetail();
+  $('gDetail').classList.add('open');
+}
+function closeGuestDetail() {
+  gDetailOpen = false; detailId = null;
+  $('gDetail').classList.remove('open');
+}
+// 卡片点击委托（节点列表每次重建 innerHTML，绑容器最稳）
+$('gNodes').addEventListener('click', function (e) {
+  var card = e.target.closest('.node-card'); if (!card) return;
+  openGuestDetail(card.getAttribute('data-id'));
+});
+$('gDetailClose').onclick = closeGuestDetail;
+$('gDetailMask').onclick = closeGuestDetail;
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && gDetailOpen) closeGuestDetail() });
+
 /* ---------- 数据加载 ---------- */
 function loadAll() {
   fetch('/api/overview').then(function (r) { return r.json() }).then(renderKpi).catch(function () {});
-  fetch('/api/stats').then(function (r) { return r.json() }).then(renderNodes).catch(function () {});
+  fetch('/api/stats').then(function (r) { return r.json() }).then(renderNodes).then(function () {
+    // 抽屉打开期间数据自动刷新时，详情内容同步更新
+    if (gDetailOpen) renderGuestDetail();
+  }).catch(function () {});
 }
 
 loadAll();
