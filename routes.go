@@ -778,7 +778,7 @@ func runServer(port string) {
 					}
 					h, ok := stats[n.Group]
 					if !ok {
-						h = &gin.H{"name": n.Group, "count": 0, "online": 0}
+						h = &gin.H{"name": n.Group, "count": 0, "online": 0, "custom": false}
 						stats[n.Group] = h
 						order = append(order, n.Group)
 					}
@@ -787,12 +787,48 @@ func runServer(port string) {
 						(*h)["online"] = (*h)["online"].(int) + 1
 					}
 				}
+				// 合并管理员手动创建的自定义分组（可能还没有节点挂进去）
+				globalConfig.RLock()
+				custom := append([]string(nil), globalConfig.CustomGroups...)
+				globalConfig.RUnlock()
+				for _, g := range custom {
+					if g == "" {
+						continue
+					}
+					if _, ok := stats[g]; !ok {
+						stats[g] = &gin.H{"name": g, "count": 0, "online": 0, "custom": true}
+						order = append(order, g)
+					} else {
+						(*stats[g])["custom"] = true
+					}
+				}
 				sort.Strings(order)
 				out := make([]gin.H, 0, len(order))
 				for _, g := range order {
 					out = append(out, *stats[g])
 				}
 				c.JSON(200, out)
+			})
+			auth.POST("/settings/groups/create", func(c *gin.Context) {
+				name := cleanField(c.PostForm("name"), 32)
+				if name == "" {
+					c.String(400, "分组名不能为空")
+					return
+				}
+				globalConfig.Lock()
+				for _, g := range globalConfig.CustomGroups {
+					if g == name {
+						globalConfig.Unlock()
+						c.String(400, "分组「"+name+"」已存在")
+						return
+					}
+				}
+				globalConfig.CustomGroups = append(globalConfig.CustomGroups, name)
+				b, _ := json.Marshal(globalConfig.CustomGroups)
+				globalConfig.Unlock()
+				saveConfig("sys_groups", string(b))
+				audit(c, "node_batch", "", "新建分组："+name, true)
+				c.JSON(200, gin.H{"ok": true})
 			})
 			auth.POST("/settings/groups/rename", func(c *gin.Context) {
 				oldName := cleanField(c.PostForm("old"), 32)
@@ -806,6 +842,16 @@ func runServer(port string) {
 					return
 				}
 				n := db.Model(&Node{}).Where("`group` = ?", oldName).Update("group", newName).RowsAffected
+				// 自定义分组列表同步更名
+				globalConfig.Lock()
+				for i, g := range globalConfig.CustomGroups {
+					if g == oldName {
+						globalConfig.CustomGroups[i] = newName
+					}
+				}
+				b, _ := json.Marshal(globalConfig.CustomGroups)
+				globalConfig.Unlock()
+				saveConfig("sys_groups", string(b))
 				audit(c, "node_batch", "", "分组重命名："+oldName+" → "+newName+"（影响 "+strconv.FormatInt(n, 10)+" 个节点）", true)
 				c.JSON(200, gin.H{"count": n})
 			})
@@ -816,6 +862,18 @@ func runServer(port string) {
 					return
 				}
 				n := db.Model(&Node{}).Where("`group` = ?", name).Update("group", "").RowsAffected
+				// 同步移出自定义分组列表
+				globalConfig.Lock()
+				kept := globalConfig.CustomGroups[:0]
+				for _, g := range globalConfig.CustomGroups {
+					if g != name {
+						kept = append(kept, g)
+					}
+				}
+				globalConfig.CustomGroups = append([]string(nil), kept...)
+				b, _ := json.Marshal(globalConfig.CustomGroups)
+				globalConfig.Unlock()
+				saveConfig("sys_groups", string(b))
 				audit(c, "node_batch", "", "删除分组："+name+"（移出 "+strconv.FormatInt(n, 10)+" 个节点）", true)
 				c.JSON(200, gin.H{"count": n})
 			})

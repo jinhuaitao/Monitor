@@ -8,7 +8,7 @@ var CFG=window.CFG||{};
 
 var S={
   view:'dashboard',panel:'overview',
-  nodes:{},overview:null,targets:[],alerts:[],events:[],diag:null,
+  nodes:{},overview:null,targets:[],groupInfos:[],alerts:[],events:[],diag:null,
   groups:[],group:'',search:'',status:'all',sort:'health',viewMode:'card',
   selected:new Set(),charts:{},trend:[],timers:{},lastAlertFetch:0,cmdItems:[],cmdIndex:0,
   history:{},range:60
@@ -92,7 +92,7 @@ function loadView(view){
   if(view==='sla'){loadSLA()}
   if(view==='maintenance'){loadMaintenance()}
   if(view==='diagnostics'){loadDiag(true)}
-  if(view==='settings'){renderSettings();loadPanel(S.panel,true)}
+  if(view==='settings'){renderSettings();switchPanel(S.panel||'overview',true)}
 }
 
 /* ---------- 数据加载 ---------- */
@@ -1004,7 +1004,7 @@ function renderSettings(){
   if(box.dataset.ready)return;
   box.innerHTML=[
     panelHTML('overview','📊 运行概览','面板与节点整体健康度','<div class="stat-row" id="sysStats"></div><div class="section-title">面板运行环境 <button class="btn btn-xs" onclick="loadSystemInfo()">刷新</button></div><div class="kv" id="sysKv"></div>'),
-    panelHTML('nodes','🖥️ 节点管理','重命名 / 分组 / 静音 / 维护 / 删除','<div class="stat-row" id="nmStats"></div><div class="toolbar"><div class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="text" id="nmSearch" placeholder="搜索节点 / ID / IP / 分组…" autocomplete="new-password" spellcheck="false"></div><div class="seg" id="nmFilter"><button class="on" data-f="all">全部</button><button data-f="online">在线</button><button data-f="offline">离线</button><button data-f="maintenance">维护中</button></div></div><div class="card"><div class="card-body"><div class="field-row"><div class="field-row-main">游客可见节点页<small>退出登录后是否显示"节点"导航与节点列表；IP 地址始终对游客脱敏，与该开关无关</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="guestNodesToggle" onchange="saveGuestNodes(this.checked)"><span class="track"></span></label></div></div></div></div><div class="section-title" style="margin-top:16px">🗂️ 分组管理 <span class="card-sub">重命名会同步到组内所有节点，删除分组会把节点移出</span></div><div class="card"><div class="card-body" style="padding:6px 14px" id="groupMgrBody"></div></div><datalist id="groupList"></datalist><div class="hint-box">点击「编辑」修改名称与分组；分组输入框失焦或回车即保存。删除节点后，仍在线的 Agent 会收到停止指令并自动清理自身。</div><div class="table-wrap"><table class="data"><thead><tr><th>节点</th><th>状态</th><th>IP 地址</th><th>分组</th><th>标记</th><th style="min-width:300px">操作</th></tr></thead><tbody id="settingsNodeBody"></tbody></table></div>'),
+    panelHTML('nodes','🖥️ 节点管理','重命名 / 分组 / 静音 / 维护 / 删除','<div class="stat-row" id="nmStats"></div><div class="toolbar"><div class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="text" id="nmSearch" placeholder="搜索节点 / ID / IP / 分组…" autocomplete="new-password" spellcheck="false"></div><div class="seg" id="nmFilter"><button class="on" data-f="all">全部</button><button data-f="online">在线</button><button data-f="offline">离线</button><button data-f="maintenance">维护中</button></div></div><div class="card"><div class="card-body"><div class="field-row"><div class="field-row-main">游客可见节点页<small>退出登录后是否显示"节点"导航与节点列表；IP 地址始终对游客脱敏，与该开关无关</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="guestNodesToggle" onchange="saveGuestNodes(this.checked)"><span class="track"></span></label></div></div></div></div><div class="section-title" style="margin-top:16px">🗂️ 分组管理 <span class="card-sub">重命名会同步到组内所有节点，删除分组会把节点移出</span></div><div class="card"><div class="card-body" style="padding:6px 14px" id="groupMgrBody"></div></div><datalist id="groupList"></datalist><div class="hint-box">点击「编辑」修改名称与分组；分组用下拉直接选择，新分组在「分组管理」中创建。删除节点后，仍在线的 Agent 会收到停止指令并自动清理自身。</div><div class="table-wrap"><table class="data"><thead><tr><th>节点</th><th>状态</th><th>IP 地址</th><th>分组</th><th>标记</th><th style="min-width:300px">操作</th></tr></thead><tbody id="settingsNodeBody"></tbody></table></div>'),
     panelHTML('alert','🔔 告警设置','规则决定何时报，通道决定报到哪',alertPanelHTML()),
     panelHTML('update','🔄 版本更新','面板自更新与客户端批量更新',updatePanelHTML()),
     panelHTML('install','➕ 接入节点','面板地址 / Token / 安装命令',installPanelHTML()),
@@ -1014,7 +1014,6 @@ function renderSettings(){
     panelHTML('audit','📜 操作日志','谁、什么时候、改了什么',auditPanelHTML())
   ].join('');
   box.dataset.ready='1';
-  switchPanel(S.panel||'overview',true);
 }
 function panelHTML(id,title,desc,body){return '<div class="settings-panel" id="panel-'+id+'"><div class="page-head" style="margin-bottom:14px"><div><h2 style="margin:0;font-size:15px;font-weight:800">'+title+'</h2><p class="page-desc">'+desc+'</p></div></div>'+body+'</div>'}
 function switchPanel(p,force){
@@ -1061,22 +1060,58 @@ function loadSystemInfo(){
 }
 
 /* ---------- 节点管理 ---------- */
-/* 分组管理：统计 / 重命名 / 删除（后端 /api/settings/groups 系列接口） */
+/* 分组管理：创建 / 统计 / 重命名 / 删除（后端 /api/settings/groups 系列接口） */
 function renderGroupMgr(){
   var box=$('groupMgrBody');if(!box)return;
   fetch('/api/settings/groups').then(function(r){return r.json()}).then(function(gs){
-    // datalist 自动补全：节点表格 / 批量操作共用
+    S.groupInfos=gs||[];
+    // datalist 自动补全：批量操作共用
     var dl=$('groupList');if(dl)dl.innerHTML=gs.map(function(g){return '<option value="'+esc(g.name)+'">'}).join('');
-    if(!gs.length){box.innerHTML='<div class="empty" style="padding:14px"><div class="t">暂无分组</div><div class="s">在下方节点列表或侧边栏批量操作中填写分组即可创建</div></div>';return}
-    box.innerHTML=gs.map(function(g){
+    if(!box.dataset.ready){
+      box.dataset.ready='1';
+      box.innerHTML='<div class="field-row" style="border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:4px">'+
+        '<div class="field-row-main"><b>创建分组</b><small>空分组会保留在列表中，可先建组再分配节点</small></div>'+
+        '<div class="field-row-ctl"><input class="input" id="newGroupName" style="width:130px;height:28px" maxlength="32" placeholder="新分组名称" onkeydown="if(event.key===\'Enter\')createGroup()">'+
+        '<button class="btn btn-xs btn-primary" onclick="createGroup()">＋ 添加</button></div></div>'+
+        '<div id="groupListBody"></div>';
+    }
+    var lb=$('groupListBody');if(!lb)return;
+    lb.innerHTML=gs.length?gs.map(function(g){
+      var cnt=g.count+' 个节点 · '+g.online+' 在线'+(g.count===0?' · 空分组':'');
       return '<div class="field-row"><div class="field-row-main"><b>'+esc(g.name)+'</b>'+
-        '<small>'+g.count+' 个节点 · '+g.online+' 在线</small></div>'+
+        '<small>'+cnt+'</small></div>'+
         '<div class="field-row-ctl">'+
-        '<button class="btn btn-xs" onclick="renameGroup(\''+esc(g.name)+'\')">重命名</button>'+
-        '<button class="btn btn-xs btn-danger" onclick="deleteGroup(\''+esc(g.name)+'\')">删除分组</button>'+
+        '<button class="btn btn-xs" onclick="renameGroup(\''+escJs(g.name)+'\')">重命名</button>'+
+        '<button class="btn btn-xs btn-danger" onclick="deleteGroup(\''+escJs(g.name)+'\')">删除分组</button>'+
         '</div></div>';
-    }).join('');
+    }).join(''):'<div class="empty" style="padding:14px"><div class="t">暂无分组</div><div class="s">在上方创建，或在节点列表 / 批量操作中填写分组</div></div>';
+    applyGroupOptions();
   }).catch(function(){box.innerHTML='<div class="empty" style="padding:14px"><div class="t">加载失败</div></div>'});
+}
+function createGroup(){
+  var inp=$('newGroupName');if(!inp)return;
+  var name=inp.value.trim();
+  if(!name){toast('请填写分组名称','warn');return}
+  post('/api/settings/groups/create',{name:name}).then(check).then(function(){
+    toast('分组「'+name+'」已创建','ok');inp.value='';
+    loadStats();panelLoaded.nodes=0;renderGroupMgr();renderSettingsNodes();
+  }).catch(function(e){toast(e.message||'创建失败','err')});
+}
+/* 分组下拉选项：节点表格行内 select 与编辑对话框共用 */
+function groupOptions(cur){
+  var names=S.groupInfos.map(function(g){return g.name});
+  if(cur&&names.indexOf(cur)<0)names.push(cur);
+  names.sort();
+  return '<option value=""'+(cur?'':' selected')+'>未分组</option>'+
+    names.map(function(g){return '<option value="'+esc(g)+'"'+(cur===g?' selected':'')+'>'+esc(g)+'</option>'}).join('');
+}
+/* 分组列表变化后，就地刷新表格里所有分组下拉（保留当前选中值） */
+function applyGroupOptions(){
+  Object.keys(S.nodes).forEach(function(id){
+    var sel=$('pg-'+id);if(!sel)return;
+    var cur=S.nodes[id].group||'';
+    sel.innerHTML=groupOptions(cur);
+  });
 }
 function renameGroup(old){
   var nv=prompt('将分组「'+old+'」重命名为：',old);if(nv===null)return;
@@ -1107,7 +1142,7 @@ function renderSettingsNodes(){
     return '<tr><td class="name">'+osIcon(s.os)+' '+esc(s.name||id)+'<div class="card-sub" style="font-family:var(--mono);font-size:10px">'+esc(id)+' · '+esc(s.os||'?')+' '+esc(s.arch||'?')+(s.version?' · v'+esc(s.version):'')+'</div></td>'+
       '<td>'+statusBadge(on)+'<div class="card-sub" style="font-size:10px">'+seen+'</div></td>'+
       '<td class="mono" style="font-size:11px">'+esc(s.ip||'—')+'</td>'+
-      '<td><input class="input" style="width:110px;height:28px" value="'+esc(s.group||'')+'" id="pg-'+esc(id)+'" list="groupList" placeholder="未分组" onchange="quickGroup(\''+escJs(id)+'\',this.value)"></td>'+
+      '<td><select class="select select-sm" id="pg-'+esc(id)+'" style="height:28px;min-width:110px" onchange="quickGroup(\''+escJs(id)+'\',this.value)">'+groupOptions(s.group||'')+'</select></td>'+
       '<td>'+(s.maintenance?'<span class="badge warn">维护</span> ':'')+(s.alert_muted?'<span class="badge neutral">静音</span>':'')+((!s.maintenance&&!s.alert_muted)?'<span class="card-sub">—</span>':'')+'</td>'+
       '<td><div style="display:flex;gap:5px;flex-wrap:wrap">'+
         '<button class="btn btn-xs" onclick="editNodeDialog(\''+escJs(id)+'\')">编辑</button>'+
@@ -1180,12 +1215,12 @@ function quickGroup(id,g){
 function editNodeDialog(id){
   var s=S.nodes[id];if(!s)return;
   var body='<div class="field"><label>节点名称</label><input class="input" id="neName" value="'+esc(s.name||'')+'" maxlength="64"></div>'+
-    '<div class="field"><label>分组 <span class="card-sub">输入自动补全已有分组；留空表示未分组</span></label><input class="input" id="neGroup" value="'+esc(s.group||'')+'" list="groupList" placeholder="未分组"></div>'+
+    '<div class="field"><label>分组 <span class="card-sub">下拉选择；新分组请先在「分组管理」中创建</span></label><select class="select" id="neGroup">'+groupOptions(s.group||'')+'</select></div>'+
     '<div class="field-row"><div class="field-row-main">节点 ID<small>Agent 标识，不可修改</small></div><div class="field-row-ctl"><code style="font-family:var(--mono);font-size:11px;color:var(--text-2)">'+esc(id)+'</code></div></div>';
   askConfirm('编辑节点'+(s.name?' — '+s.name:''),body,function(){
     var name=$('neName').value.trim();
     if(!name){toast('名称不能为空','warn');return false}
-    post('/api/settings/update_node',{id:id,name:name,group:$('neGroup').value.trim(),sort:s.sort_order||0}).then(check).then(function(){
+    post('/api/settings/update_node',{id:id,name:name,group:$('neGroup').value,sort:s.sort_order||0}).then(check).then(function(){
       toast('已保存','ok');loadStats();panelLoaded.nodes=0;renderSettingsNodes();renderGroupMgr();
     }).catch(function(e){toast('保存失败: '+e.message,'err')});
   },true,'保存');

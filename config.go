@@ -57,6 +57,8 @@ var (
 		PingSec            int    // Agent 探测间隔（秒）
 		// === 访客可见性 ===
 		GuestNodes bool // 游客（未登录）是否可见"节点"导航与列表；IP 始终脱敏
+		// === 分组 ===
+		CustomGroups []string // 管理员手动创建的分组（含空分组）；与节点派生分组合并展示
 		// === 告警规则（详见 alert.go）===
 		AlertEnabled     bool
 		AlertOffline     bool
@@ -249,6 +251,8 @@ func loadGlobalConfig() {
 			globalConfig.WallpaperVeil, _ = strconv.ParseFloat(c.Value, 64)
 		case "sys_ping_targets":
 			json.Unmarshal([]byte(c.Value), &globalConfig.PingTargets)
+		case "sys_groups":
+			json.Unmarshal([]byte(c.Value), &globalConfig.CustomGroups)
 		// === 更新模块 ===
 		case "update_repo":
 			globalConfig.UpdateRepo = c.Value
