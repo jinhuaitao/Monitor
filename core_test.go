@@ -529,3 +529,33 @@ func TestCheckTargetsSkipsIPv6WithoutCapability(t *testing.T) {
 		t.Error("有 IPv6 能力的节点失败样本应正常触发告警")
 	}
 }
+
+func TestSilenceTargetDoesNotSuppressNonTargetAlerts(t *testing.T) {
+	now := time.Now()
+	// 只静默某个目标：Kind 留空表示全部类型，但 Target 已指定时
+	// 不能把离线/CPU 等 target="" 的告警一起静默掉。
+	s := AlertSilence{Target: "8.8.8.8", ExpiresAt: now.Add(time.Hour)}
+	if silenceMatches(s, "node-a", "offline", "", now) {
+		t.Error("目标专属静默规则不应命中离线告警")
+	}
+	if silenceMatches(s, "node-a", "cpu", "", now) {
+		t.Error("目标专属静默规则不应命中 CPU 告警")
+	}
+	if !silenceMatches(s, "node-a", "target", "8.8.8.8", now) {
+		t.Error("目标专属静默规则应命中对应目标告警")
+	}
+}
+
+func TestTCPDialAddrIPv6(t *testing.T) {
+	cases := map[string]string{
+		"2606:4700:4700::1111": "[2606:4700:4700::1111]:80", // 裸 IPv6 必须加方括号
+		"8.8.8.8":              "8.8.8.8:80",
+		"example.com:443":      "example.com:443",
+		"[::1]:443":            "[::1]:443",
+	}
+	for in, want := range cases {
+		if got := tcpDialAddr(in); got != want {
+			t.Errorf("tcpDialAddr(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

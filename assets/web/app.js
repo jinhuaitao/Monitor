@@ -11,7 +11,7 @@ var S={
   nodes:{},overview:null,targets:[],groupInfos:[],alerts:[],events:[],diag:null,
   groups:[],group:'',search:'',status:'all',sort:'health',viewMode:'card',
   selected:new Set(),charts:{},trend:[],timers:{},lastAlertFetch:0,cmdItems:[],cmdIndex:0,
-  history:{},range:60
+  history:{},range:60,historyMode:false
 };
 
 /* ---------- 工具 ---------- */
@@ -35,6 +35,15 @@ function toast(msg,type){var t=$('toast');t.className='toast'+(type?' '+type:'')
 function post(url,data){var b=new URLSearchParams();for(var k in data){if(data[k]!==undefined&&data[k]!==null)b.append(k,data[k])}return fetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b})}
 function postJSON(url,obj){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})}
 function check(r){if(!r.ok)return r.text().then(function(t){throw new Error(t||'请求失败')});return r}
+/* checkJSON / checkOK：
+   check() 只返回 Response，直接读 r.count / r.deleted 得到 undefined。
+   后端还有一批接口用 200 + {"error":...} 表示业务失败，checkOK 会把它转成异常。
+   无响应体的 200 接口（如 token 同步）请继续用 check()。 */
+function checkJSON(r){
+  // check() 成功时返回 Response（不是 Promise），失败时返回 Promise；统一包一层
+  return Promise.resolve(check(r)).then(function(x){return x.json().catch(function(){return {}})});
+}
+function checkOK(r){return checkJSON(r).then(function(d){if(d&&d.error)throw new Error(d.error);return d})}
 function installCmd(id,server,token){return CFG.installTmpl.split('__SERVER__').join((server||CFG.serverUrl||location.origin).replace(/\/$/,'')).split('__TOKEN__').join(token||CFG.token).split('__ID__').join(id)}
 function copy(txt){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(txt).then(function(){toast('📋 已复制到剪贴板','ok')},function(){fallbackCopy(txt)})}else fallbackCopy(txt)}
 function fallbackCopy(txt){var t=document.createElement('textarea');t.value=txt;t.style.position='fixed';t.style.left='-9999px';document.body.appendChild(t);t.focus();t.select();try{document.execCommand('copy');toast('📋 已复制','ok')}catch(e){toast('复制失败','err')}document.body.removeChild(t)}
@@ -97,7 +106,20 @@ function loadView(view){
 /* ---------- 数据加载 ---------- */
 function loadAll(){
   loadStats();loadOverview();
-  if(CFG.isAdmin){loadTargets();loadGroups();loadAlerts();}
+  if(CFG.isAdmin){loadTargets();loadGroups();loadAlerts();fetchGroupInfos();}
+}
+/* 后端 /api/settings/groups 会合并自定义空分组；侧栏树与下拉此前只从节点派生，
+   导致「建了组却找不到」。这里统一数据源。 */
+function fetchGroupInfos(){
+  return fetch('/api/settings/groups').then(function(r){return r.json()}).then(syncGroupList).catch(function(){});
+}
+function syncGroupList(gs){
+  S.groupInfos=gs||[];
+  var names=S.groupInfos.map(function(g){return g.name});
+  names.forEach(function(n){if(S.groups.indexOf(n)<0)S.groups.push(n)});
+  S.groups.sort();
+  if(S.view==='nodes')refreshGroupTree();
+  applyGroupOptions();
 }
 function loadStats(){
   return fetch('/api/stats').then(function(r){return r.json()}).then(function(d){
@@ -204,12 +226,15 @@ function chartOpt(dark,max){
 }
 function renderCharts(){
   if(S.trend.length<2)return;
-  $('trendUpdated').textContent='更新于 '+new Date().toLocaleTimeString();
   var dark=document.documentElement.getAttribute('data-theme')==='dark';
-  var labels=S.trend.map(function(p){return new Date(p.t).toLocaleTimeString()});
-  var mk=function(label,key,color){return {label:label,data:S.trend.map(function(p){return p[key]}),borderColor:color,borderWidth:2,pointRadius:0,pointHoverRadius:3,tension:.35,fill:false}};
-  if(S.charts.res)S.charts.res.destroy();
-  S.charts.res=new Chart($('chartResources').getContext('2d'),{type:'line',data:{labels:labels,datasets:[mk('CPU %','cpu','#2563eb'),mk('内存 %','mem','#7c3aed'),mk('磁盘 %','disk','#d97706')]},options:chartOpt(dark,100)});
+  // 选了历史时间范围后，5 秒轮询不得再用内存趋势覆盖真实历史图
+  if(!S.historyMode){
+    $('trendUpdated').textContent='更新于 '+new Date().toLocaleTimeString();
+    var labels=S.trend.map(function(p){return new Date(p.t).toLocaleTimeString()});
+    var mk=function(label,key,color){return {label:label,data:S.trend.map(function(p){return p[key]}),borderColor:color,borderWidth:2,pointRadius:0,pointHoverRadius:3,tension:.35,fill:false}};
+    if(S.charts.res)S.charts.res.destroy();
+    S.charts.res=new Chart($('chartResources').getContext('2d'),{type:'line',data:{labels:labels,datasets:[mk('CPU %','cpu','#2563eb'),mk('内存 %','mem','#7c3aed'),mk('磁盘 %','disk','#d97706')]},options:chartOpt(dark,100)});
+  }
   var ids=Object.keys(S.nodes),healthy=0,warn=0,crit=0,off=0;
   ids.forEach(function(id){var s=S.nodes[id],h=health(s);if(!online(s))off++;else if(h>=80)healthy++;else if(h>=60)warn++;else crit++});
   if(S.charts.health)S.charts.health.destroy();
@@ -234,7 +259,7 @@ function nodeCardHTML(id,s){
   };
   return '<div class="node-card '+(on?'':h<60?'warning':'off')+'" data-id="'+esc(id)+'">'+
     '<div class="nc-head"><span class="nc-health" style="--hv:'+h+';--hc:'+hc+'" title="健康分 '+h+'"><span>'+h+'</span></span>'+
-      '<div class="nc-id"><div class="nc-name" onclick="openDetail(\''+esc(id)+'\')">'+flag(s.country_code)+' '+esc(s.name||id)+'</div>'+
+      '<div class="nc-id"><div class="nc-name" onclick="openDetail(\''+escJs(id)+'\')">'+flag(s.country_code)+' '+esc(s.name||id)+'</div>'+
       '<div class="nc-meta">'+esc((s.os||'等待接入')+(s.ip&&s.ip!=='Hidden'?' · '+s.ip:''))+'</div></div>'+
       statusBadge(on)+'</div>'+
     '<div class="nc-metrics">'+m('cpu','CPU',s.cpu_usage,0)+m('mem','内存',s.mem_used_percent,s.mem_total)+m('disk','磁盘',s.disk_used_percent,s.disk_total)+'</div>'+
@@ -290,7 +315,7 @@ function tableHTML(ids){
     var s=S.nodes[id],on=online(s),h=health(s),hc=hcolor(h);
     var cb=CFG.isAdmin?'<input type="checkbox" class="t-check" data-id="'+esc(id)+'"'+(S.selected.has(id)?' checked':'')+'>':'';
     return '<tr>'+cb+
-      '<td class="name" onclick="openDetail(\''+esc(id)+'\')" style="cursor:pointer">'+flag(s.country_code)+' '+esc(s.name||id)+'<div class="card-sub" style="font-family:var(--mono);font-size:10px">'+esc(id)+'</div></td>'+
+      '<td class="name" onclick="openDetail(\''+escJs(id)+'\')" style="cursor:pointer">'+flag(s.country_code)+' '+esc(s.name||id)+'<div class="card-sub" style="font-family:var(--mono);font-size:10px">'+esc(id)+'</div></td>'+
       '<td>'+statusBadge(on)+'</td>'+
       '<td><span class="badge '+(h>=80?'ok':h>=60?'warn':'err')+'">'+h+'</span></td>'+
       '<td class="mono">'+one(s.cpu_usage)+'<span class="mini-bar" style="--hc:'+hcolor(h)+'"><i style="width:'+Math.min(100,s.cpu_usage||0)+'%"></i></span></td>'+
@@ -352,13 +377,11 @@ function updateBulkBar(){
 
 /* ---------- 节点详情抽屉 ---------- */
 var detailId=null,detailCharts={};
-function openDetail(id){
-  var s=S.nodes[id];if(!s)return;detailId=id;
-  $('detailTitle').textContent=flag(s.country_code)+' '+(s.name||id);
-  $('detailSub').textContent=id+' · '+(s.arch||'?')+' · '+(s.version||'—');
+/* 详情抽屉的概览键值：轮询刷新时复用，避免整块重建导致图表 canvas 丢失 */
+function detailKV(s){
   var on=online(s),h=health(s);
   var loadTxt=s.load1!==undefined?one(s.load1)+' / '+one(s.load5)+' / '+one(s.load15):'—';
-  var kv=[
+  return [
     ['状态',statusBadge(on)+' <span class="badge '+(h>=80?'ok':h>=60?'warn':'err')+'">健康 '+h+'</span>'],
     ['主机名',esc(s.hostname||'—')],
     ['操作系统',esc(s.os||'—')+(s.os_release?' <span class="card-sub">'+esc(s.os_release)+'</span>':'')],
@@ -376,6 +399,12 @@ function openDetail(id){
     ['最后心跳',new Date(s.last_update).toLocaleString()],
     ['节点分组',s.group?esc(s.group):'—']
   ];
+}
+function openDetail(id){
+  var s=S.nodes[id];if(!s)return;detailId=id;
+  $('detailTitle').textContent=flag(s.country_code)+' '+(s.name||id);
+  $('detailSub').textContent=id+' · '+(s.arch||'?')+' · '+(s.version||'—');
+  var kv=detailKV(s);
   var html='<div class="kv">'+kv.map(function(r){return '<div class="k">'+r[0]+'</div><div class="v">'+r[1]+'</div>'}).join('')+'</div>';
   // 磁盘分区
   if((s.partitions||[]).length){
@@ -419,7 +448,7 @@ function openDetail(id){
     html+='<div class="divider"></div><div class="section-title">管理操作</div><div class="card"><div class="card-body">'+
       '<div class="field-row"><div class="field-row-main">维护模式<small>期间不触发任何告警</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="dMaint" '+(s.maintenance?'checked':'')+' onchange="toggleMeta(\''+esc(id)+'\',\'maintenance\',this.checked)"><span class="track"></span></label></div></div>'+
       '<div class="field-row"><div class="field-row-main">静音告警<small>节点仍正常显示与统计</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="dMute" '+(s.alert_muted?'checked':'')+' onchange="toggleMeta(\''+esc(id)+'\',\'alert_muted\',this.checked)"><span class="track"></span></label></div></div>'+
-      '<div class="field-row"><div class="field-row-main">安装命令<small>自动识别 amd64 / arm64</small></div><div class="field-row-ctl"><button class="btn btn-sm" onclick="copy(installCmd(\''+esc(id)+'\'))">📋 复制</button></div></div>'+
+      '<div class="field-row"><div class="field-row-main">安装命令<small>自动识别 amd64 / arm64</small></div><div class="field-row-ctl"><button class="btn btn-sm" onclick="copy(installCmd(\''+escJs(id)+'\'))">📋 复制</button></div></div>'+
       '</div></div>';
   }
   $('detailBody').innerHTML=html;
@@ -450,6 +479,9 @@ function closeDetail(){$('detailDrawer').classList.remove('open');detailId=null;
 function updateDetailIfOpen(ids){
   if(!detailId)return;
   if(ids.indexOf(detailId)<0){closeDetail();return}
+  // 增量刷新概览键值：此前抽屉开着时数值会停在打开瞬间的快照
+  var vals=$$('#detailBody .kv .v');
+  detailKV(S.nodes[detailId]).forEach(function(r,i){if(vals[i])vals[i].innerHTML=r[1]});
   renderDetailTargets(detailId);
 }
 function loadDetailCharts(id){
@@ -543,17 +575,6 @@ function renderAnalytics(){
     S.charts.chartPing=new Chart($('chartPing').getContext('2d'),{type:'line',data:{labels:ps.map(function(x){return new Date(x.time).toLocaleTimeString()}),datasets:[{label:'延迟 ms',data:ps.map(function(x){return x.val}),borderColor:'#059669',borderWidth:2,pointRadius:0,tension:.35}]},options:chartOpt(dark)});
   }).catch(function(){});
 }
-function renderAnalyticsFromStats(){
-  var dark=document.documentElement.getAttribute('data-theme')==='dark';
-  var labels=S.trend.map(function(p){return new Date(p.t).toLocaleTimeString()});
-  [['chartCpu','cpu','#2563eb','CPU %'],['chartMem','mem','#7c3aed','内存 %'],['chartDisk','disk','#d97706','磁盘 %']].forEach(function(c){
-    if(S.charts[c[0]])S.charts[c[0]].destroy();
-    S.charts[c[0]]=new Chart($(c[0]).getContext('2d'),{type:'line',data:{labels:labels,datasets:[{label:c[3],data:S.trend.map(function(p){return p[c[1]]}),borderColor:c[2],borderWidth:2,pointRadius:0,tension:.35,fill:true,backgroundColor:c[2]+'18'}]},options:chartOpt(dark,100)});
-  });
-  if(S.charts.chartPing)S.charts.chartPing.destroy();
-  S.charts.chartPing=new Chart($('chartPing').getContext('2d'),{type:'line',data:{labels:labels,datasets:[{label:'平均延迟 ms',data:S.trend.map(function(){var vals=Object.keys(S.nodes).map(function(id){return S.nodes[id].ping_results?Object.values(S.nodes[id].ping_results)[0]:0}).filter(Boolean);return vals.length?vals.reduce(function(a,b){return a+b},0)/vals.length:0}),borderColor:'#059669',borderWidth:2,pointRadius:0,tension:.35}]},options:chartOpt(dark)});
-}
-
 /* ---------- 告警中心 ---------- */
 function renderAlertsView(){
   var a=S.alerts;
@@ -573,7 +594,7 @@ function renderAlertsView(){
     return '<div class="field-row"><div class="field-row-main"><div style="font-weight:600">'+levelBadge(x.level)+' <b>'+kindName(x.kind)+'</b> · '+esc(x.node_name||x.agent_id)+'</div>'+
       '<small>'+esc((x.message||'').replace(/\n/g,' · '))+'</small></div>'+
       '<div class="field-row-ctl"><span class="card-sub">'+esc((x.created_at||'').replace('T',' ').slice(0,16))+'</span>'+
-      (CFG.isAdmin?'<button class="btn btn-xs" onclick="ackAlert(\''+esc(x.agent_id)+'\',\''+esc(x.kind)+'\')">确认</button>':'')+'</div></div>';
+      (CFG.isAdmin?'<button class="btn btn-xs" onclick="ackAlert(\''+escJs(x.agent_id)+'\',\''+escJs(x.kind)+'\')">确认</button>':'')+'</div></div>';
   }).join(''):'<div class="empty"><div class="ic">✅</div><div class="t">暂无活跃告警</div></div>';
   var kind=$('alertKindFilter').value;
   var rows=a.filter(function(x){return !kind||kind==='all'||x.kind===kind}).slice(0,80);
@@ -582,7 +603,7 @@ function renderAlertsView(){
   }).join(''):'<tr><td colspan="5" class="empty">暂无告警记录</td></tr>';
 }
 function ackAlert(id,kind){
-  postJSON('/api/settings/alerts/ack-bulk',{ids:[id],kind:kind}).then(check).then(function(r){toast('已确认 '+r.count+' 条告警','ok');loadAlerts(true)}).catch(function(e){toast('操作失败','err')});
+  postJSON('/api/settings/alerts/ack-bulk',{ids:[id],kind:kind}).then(checkOK).then(function(r){toast('已确认 '+r.count+' 条告警','ok');loadAlerts(true)}).catch(function(e){toast(e.message||'操作失败','err')});
 }
 
 /* ---------- 临时静默 ---------- */
@@ -753,7 +774,13 @@ function renderTargetsTable(){
       '</div></td></tr>';
   }).join('');
 }
-function escJs(v){return String(v).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;')}
+/* JS 字符串字面量（位于 HTML 属性内）专用转义：
+   & 必须最先替换，否则 &#39; 会在 HTML 属性解码后变成引号形成 XSS；
+   双引号输出为 \&quot; —— HTML 解码后是 \" ，JS 里仍是转义引号。 */
+function escJs(v){
+  return String(v).replace(/&/g,'&amp;').replace(/\\/g,'\\\\').replace(/'/g,"\\'")
+    .replace(/"/g,'\\&quot;').replace(/\r/g,'\\r').replace(/\n/g,'\\n');
+}
 
 function toggleTarget(target,on){
   var t=S.targets.filter(function(x){return x.target===target})[0];if(!t)return;
@@ -786,10 +813,10 @@ function testTargetDraft(){
   if(!f.target){$('tTestResult').innerHTML='<span style="color:var(--warning)">请先填写目标地址</span>';return}
   $('tTestResult').textContent='探测中…';
   postJSON('/api/settings/targets/test',{target:f.target,type:f.type,alias:f.alias,group:f.group,timeout:Math.min(10,Math.max(1,f.timeout)),expect:f.expect,insecure:f.insecure,enabled:true})
-    .then(function(r){return r.json()}).then(function(d){
+    .then(checkOK).then(function(d){
       if(d.ok)$('tTestResult').innerHTML='<span style="color:var(--success);font-weight:700">✓ 可达 · '+one(d.delay_ms)+' ms</span><span class="card-sub">'+esc(d.detail||'')+'</span>';
       else $('tTestResult').innerHTML='<span style="color:var(--danger);font-weight:700">✕ 不可达</span><span class="card-sub">'+esc(d.detail||'')+'</span>';
-    }).catch(function(){$('tTestResult').innerHTML='<span style="color:var(--danger)">测试请求失败</span>'});
+    }).catch(function(e){$('tTestResult').innerHTML='<span style="color:var(--danger)">'+esc(e.message||'测试请求失败')+'</span>'});
 }
 function openTargetDialog(existing){
   var t=existing||{target:'',alias:'',group:'',timeout:2,enabled:true,expect:0,insecure:false};
@@ -873,6 +900,20 @@ function exportTargets(){
   var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download='monitor-targets.csv';a.click();URL.revokeObjectURL(a.href);
   toast('已导出','ok');
 }
+/* 支持引号包裹与转义双引号的 CSV 单行解析（手写 split(',') 会在含逗号的别名上错位） */
+function parseCSVLine(line){
+  var out=[],cur='',quoted=false;
+  for(var i=0;i<line.length;i++){
+    var ch=line[i];
+    if(quoted){
+      if(ch==='"'){if(line[i+1]==='"'){cur+='"';i++}else quoted=false}
+      else cur+=ch;
+    }else if(ch==='"')quoted=true;
+    else if(ch===','){out.push(cur.trim());cur=''}
+    else cur+=ch;
+  }
+  out.push(cur.trim());return out;
+}
 function importTargets(){
   var inp=document.createElement('input');inp.type='file';inp.accept='.csv,.txt';
   inp.onchange=function(){
@@ -881,10 +922,15 @@ function importTargets(){
       var lines=String(r.result).replace(/^\uFEFF/,'').split(/\r?\n/).filter(Boolean);
       var added=0;
       lines.forEach(function(line,i){
-        var parts=line.split(',').map(function(x){return x.replace(/^"|"$/g,'').trim()});
+        var parts=parseCSVLine(line);
         var addr=i===0&&parts[0]==='目标'?null:parts[0];
         if(!addr||S.targets.some(function(t){return t.target===addr}))return;
-        S.targets.push({target:addr,alias:parts[1]||'',group:parts[3]||'',timeout:Math.min(30,Math.max(1,+parts[4]||2)),enabled:true,type:addr.indexOf(':')>=0?'tcp':'icmp'});added++;
+        // 保留导出文件中的类型与启用状态；缺失/非法时用 guessTargetType 兜底
+        var typ=parts[2]||guessTargetType(addr);
+        if(['icmp','tcp','http','https'].indexOf(typ)<0)typ=guessTargetType(addr);
+        S.targets.push({target:addr,alias:parts[1]||'',group:parts[3]||'',
+          timeout:Math.min(30,Math.max(1,+parts[4]||2)),
+          enabled:parts[5]?parts[5]!=='否':true,type:typ});added++;
       });
       if(added){saveTargets().then(function(){toast('导入 '+added+' 个目标','ok')}).catch(function(e){toast('导入失败: '+e.message,'err')})}else toast('没有新增目标','warn');
     };r.readAsText(f);
@@ -914,7 +960,15 @@ function loadOverviewHistory(){
 }
 
 /* ---------- SLA ---------- */
+/* 方格图展开状态缓存：loadSLA 每次重建表格，刷新/切页后需原样恢复 */
+var slaState={};
 function loadSLA(inAnalytics){
+  // 重建前先把展开状态、时间范围与已加载的方格 HTML 存下来
+  $$('.sla-grid-tr').forEach(function(tr){
+    var id=tr.id.replace(/^slaGrid-/,'');
+    var box=$('slaGridBody-'+id);
+    slaState[id]={open:tr.style.display!=='none',hours:+tr.dataset.hours||24,html:box?box.innerHTML:'',legend:($('slaLegend-'+id)||{}).textContent||''};
+  });
   fetch('/api/sla').then(function(r){return r.json()}).then(function(d){
     var h24=d.h24||{},h168=d.h168||{},h720=d.h720||{};
     var cards=[
@@ -940,6 +994,16 @@ function loadSLA(inAnalytics){
           '<div class="sla-grid" id="slaGridBody-'+id+'"></div>'+
         '</div></td></tr>';
     }).join(''):'<tr><td colspan="5" class="empty">暂无采样数据（每分钟采样一次，运行一段时间后可见）</td></tr>';
+    // 恢复此前展开的方格图（沿用缓存 HTML，不再重复请求）
+    Object.keys(slaState).forEach(function(id){
+      var st=slaState[id],tr=$('slaGrid-'+id);
+      if(!st.open||!tr)return;
+      tr.style.display='';tr.dataset.loaded='1';tr.dataset.hours=st.hours;
+      var caret=$('slaCaret-'+id);if(caret)caret.textContent='▾';
+      var box=$('slaGridBody-'+id);if(box)box.innerHTML=st.html||'<span class="card-sub">加载中…</span>';
+      var legend=$('slaLegend-'+id);if(legend)legend.textContent=st.legend;
+      $$('.sla-seg button',tr).forEach(function(b){b.classList.toggle('on',+b.getAttribute('data-h')===st.hours)});
+    });
   }).catch(function(){});
 }
 /* 点击节点行：展开 / 收起在线状态方格图（首次展开才加载数据） */
@@ -948,12 +1012,15 @@ function slaToggle(id){
   var open=tr.style.display!=='none';
   tr.style.display=open?'none':'';
   var caret=$('slaCaret-'+id);if(caret)caret.textContent=open?'▸':'▾';
+  if(!slaState[id])slaState[id]={open:false,hours:24,html:'',legend:''};
+  slaState[id].open=!open;
   if(!open&&!tr.dataset.loaded){tr.dataset.loaded='1';loadSlaGrid(id)}
 }
 /* 切换方格图时间范围：24h / 7d / 30d */
 function slaGridHours(id,h){
   var tr=$('slaGrid-'+id);if(!tr)return;
-  $$('#slaGrid-'+esc(id)+' .sla-seg button').forEach(function(b){b.classList.toggle('on',+b.getAttribute('data-h')===h)});
+  // esc() 是 HTML 转义，不能当 CSS 选择器用（agent_id 含 # . : 空格时会抛异常）
+  $$('.sla-seg button',tr).forEach(function(b){b.classList.toggle('on',+b.getAttribute('data-h')===h)});
   loadSlaGrid(id,h);
 }
 function loadSlaGrid(id,h){
@@ -963,12 +1030,16 @@ function loadSlaGrid(id,h){
   var box=$('slaGridBody-'+id),legend=$('slaLegend-'+id);
   if(box)box.innerHTML='<span class="card-sub">加载中…</span>';
   fetch('/api/sla/uptime?agent_id='+encodeURIComponent(id)+'&hours='+h).then(function(r){return r.json()}).then(function(d){
-    if(legend)legend.textContent='每格 '+(d.bucket_minutes||0)+' 分钟 · 🟩 正常 🟥 异常 ⬜ 无数据';
-    if(box)box.innerHTML=(d.buckets||[]).map(function(b){
+    var txt='每格 '+(d.bucket_minutes||0)+' 分钟 · 🟩 正常 🟥 异常 ⬜ 无数据';
+    if(legend)legend.textContent=txt;
+    var content=(d.buckets||[]).map(function(b){
       var cls=b.state==='up'?'up-cell':b.state==='down'?'down-cell':'nodata-cell';
       var tip=b.time+' 起 '+(d.bucket_minutes||0)+' 分钟'+(b.state==='nodata'?' · 无采样数据':' · 可用率 '+b.ratio+'%（'+b.online+'/'+b.total+' 采样）');
       return '<span class="'+cls+'" title="'+esc(tip)+'"></span>';
     }).join('')||'<span class="card-sub">暂无采样数据</span>';
+    if(box)box.innerHTML=content;
+    if(!slaState[id])slaState[id]={open:true,hours:h,html:'',legend:''};
+    slaState[id].html=content;slaState[id].legend=txt;slaState[id].hours=h;
   }).catch(function(){if(box)box.innerHTML='<span class="card-sub">加载失败</span>'});
 }
 
@@ -1096,7 +1167,7 @@ function loadSystemInfo(){
 function renderGroupMgr(){
   var box=$('groupMgrBody');if(!box)return;
   fetch('/api/settings/groups').then(function(r){return r.json()}).then(function(gs){
-    S.groupInfos=gs||[];
+    syncGroupList(gs);
     // datalist 自动补全：批量操作共用
     var dl=$('groupList');if(dl)dl.innerHTML=gs.map(function(g){return '<option value="'+esc(g.name)+'">'}).join('');
     if(!box.dataset.ready){
@@ -1149,7 +1220,7 @@ function applyGroupOptions(){
 function renameGroup(old){
   var nv=prompt('将分组「'+old+'」重命名为：',old);if(nv===null)return;
   nv=nv.trim();if(!nv||nv===old){toast('名称未变化','warn');return}
-  post('/api/settings/groups/rename',{old:old,new:nv}).then(check).then(function(r){
+  post('/api/settings/groups/rename',{old:old,new:nv}).then(checkOK).then(function(r){
     toast('已重命名，影响 '+r.count+' 个节点','ok');
     if(S.group===old)S.group=nv;
     panelLoaded.nodes=0;loadStats().then(function(){renderSettingsNodes();renderGroupMgr()});
@@ -1157,7 +1228,7 @@ function renameGroup(old){
 }
 function deleteGroup(name){
   askConfirm('删除分组','将分组「'+name+'」解散：组内节点不会被删除，只会移出分组。',function(){
-    post('/api/settings/groups/delete',{name:name}).then(check).then(function(r){
+    post('/api/settings/groups/delete',{name:name}).then(checkOK).then(function(r){
       toast('已解散分组，移出 '+r.count+' 个节点','ok');
       if(S.group===name)S.group='';
       panelLoaded.nodes=0;loadStats().then(function(){renderSettingsNodes();renderGroupMgr()});
@@ -1165,6 +1236,8 @@ function deleteGroup(name){
   });
 }
 function renderSettingsNodes(){
+  // 设置面板是按需注入的；批量操作等场景在未打开设置页时也会调用这里
+  if(!$('settingsNodeBody'))return;
   var gt=$('guestNodesToggle');if(gt)gt.checked=!!CFG.guestNodes;
   bindNmControls();
   renderNmStats();
@@ -1383,7 +1456,7 @@ function loadAlertHistory(){
     }).join(''):'<tr><td colspan="5" class="empty">暂无告警记录</td></tr>';
   }).catch(function(){});
 }
-function clearAlertHistory(){askConfirm('清理告警历史','删除 30 天前的告警记录？此操作不可撤销。',function(){post('/api/settings/alert/history/clear',{days:30}).then(check).then(function(r){toast('已清理 '+r.deleted+' 条','ok');loadAlertHistory();loadAlerts(true)}).catch(function(){})})}
+function clearAlertHistory(){askConfirm('清理告警历史','删除 30 天前的告警记录？此操作不可撤销。',function(){post('/api/settings/alert/history/clear',{days:30}).then(checkOK).then(function(r){toast('已清理 '+r.deleted+' 条','ok');loadAlertHistory();loadAlerts(true)}).catch(function(e){toast(e.message||'清理失败','err')})})}
 
 /* ---------- 通知投递日志 ---------- */
 function loadNotifyHistory(){
@@ -1441,9 +1514,9 @@ function checkUpdate(silent){
     if(d.notes&&has)m.textContent+='\n'+d.notes;
   }).catch(function(){});
 }
-function updateServer(){askConfirm('更新面板','面板将下载新版本并自动重启，期间服务短暂中断（约 5-10 秒）。',function(){fetch('/api/settings/update/server',{method:'POST'}).then(function(){toast('更新已开始','ok');setTimeout(function(){location.reload()},12000)})})}
-function syncAgent(){fetch('/api/settings/update/agent_sync',{method:'POST'}).then(check).then(function(){toast('同步已开始','ok');pollUpdate(function(){loadUpdateInfo()})}).catch(function(){})}
-function pushAll(){askConfirm('全部节点更新','节点会自动替换程序并重启，监控将短暂中断。',function(){post('/api/settings/update/agent_push',{id:'all'}).then(check).then(function(r){toast('已下发 '+r.count+' 个节点','ok');loadStats()}).catch(function(){})})}
+function updateServer(){askConfirm('更新面板','面板将下载新版本并自动重启，期间服务短暂中断（约 5-10 秒）。',function(){fetch('/api/settings/update/server',{method:'POST'}).then(checkOK).then(function(){toast('更新已开始','ok');setTimeout(function(){location.reload()},12000)}).catch(function(e){toast(e.message||'更新启动失败','err')})})}
+function syncAgent(){fetch('/api/settings/update/agent_sync',{method:'POST'}).then(checkOK).then(function(){toast('同步已开始','ok');pollUpdate(function(){loadUpdateInfo()})}).catch(function(e){toast(e.message||'同步失败','err')})}
+function pushAll(){askConfirm('全部节点更新','节点会自动替换程序并重启，监控将短暂中断。',function(){post('/api/settings/update/agent_push',{id:'all'}).then(checkOK).then(function(r){toast('已下发 '+r.count+' 个节点','ok');loadStats()}).catch(function(e){toast(e.message||'下发失败','err')})})}
 function loadUpdateInfo(){
   fetch('/api/settings/update/info').then(function(r){return r.json()}).then(function(d){
     var b=$('agentBundle');if(b)b.textContent=d.bundle?('v'+d.bundle+((d.archs||[]).length?' · '+d.archs.join('/'):'')):'未同步';
@@ -1452,7 +1525,7 @@ function loadUpdateInfo(){
     $('agentUpdateList').innerHTML=ids.length?ids.map(function(id){
       var s=S.nodes[id],v=s.version||'未知';
       var badge=!d.bundle?'<span class="badge neutral">未同步</span>':s.pending_update?'<span class="badge brand">更新中</span>':v===d.bundle?'<span class="badge ok">最新</span>':'<span class="badge warn">可更新</span>';
-      return '<div class="field-row"><div class="field-row-main"><b>'+esc(s.name||id)+'</b> <span class="card-sub mono">'+esc(v)+' · '+esc(s.arch||'?')+'</span></div><div class="field-row-ctl">'+badge+'<button class="btn btn-xs" onclick="pushNode(\''+esc(id)+'\')">更新</button></div></div>';
+      return '<div class="field-row"><div class="field-row-main"><b>'+esc(s.name||id)+'</b> <span class="card-sub mono">'+esc(v)+' · '+esc(s.arch||'?')+'</span></div><div class="field-row-ctl">'+badge+'<button class="btn btn-xs" onclick="pushNode(\''+escJs(id)+'\')">更新</button></div></div>';
     }).join(''):'<div class="empty"><div class="t">暂无节点</div></div>';
   }).catch(function(){});
 }
@@ -1505,6 +1578,7 @@ function dataPanelHTML(){return ''+
 '<div class="field-row"><div class="field-row-main">监控历史保留<small>CPU / 内存 / 磁盘 / 延迟采样点</small></div><div class="field-row-ctl"><input class="input" id="keepH" type="number" min="1"><span class="field-unit">小时</span></div></div>'+
 '<div class="field-row"><div class="field-row-main">操作日志保留</div><div class="field-row-ctl"><input class="input" id="keepA" type="number" min="1"><span class="field-unit">天</span></div></div>'+
 '<div class="field-row"><div class="field-row-main">告警历史保留</div><div class="field-row-ctl"><input class="input" id="keepAl" type="number" min="1"><span class="field-unit">天</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">SLA 采样保留<small>在线状态采样，最少 30 天（30 天可用率所需）</small></div><div class="field-row-ctl"><input class="input" id="keepS" type="number" min="30"><span class="field-unit">天</span></div></div>'+
 '</div></div>'+
 '<div class="section-title" style="margin-top:16px">导出与备份</div>'+
 '<div class="toolbar"><button class="btn btn-sm" onclick="exportD(\'history\',\'csv\')">监控历史 CSV</button><button class="btn btn-sm" onclick="exportD(\'history\',\'json\')">监控历史 JSON</button><button class="btn btn-sm" onclick="exportD(\'audit\',\'csv\')">操作日志 CSV</button><button class="btn btn-sm" onclick="exportD(\'alert\',\'csv\')">告警历史 CSV</button><button class="btn btn-sm btn-primary" onclick="backupDB()">⬇ 数据库备份</button></div>'+
@@ -1514,14 +1588,14 @@ function dataPanelHTML(){return ''+
 }
 function loadDataStats(){
   fetch('/api/settings/data/stats').then(function(r){return r.json()}).then(function(d){
-    $('dataStats').innerHTML=[['数据库体积',fmtBytes(d.db_size),'var(--brand)',esc(d.db_path||'')],['监控历史',(d.history_rows||0).toLocaleString(),'var(--info)',d.oldest?('最早 '+d.oldest):'暂无数据'],['操作日志',(d.audit_rows||0).toLocaleString(),'var(--purple)','保留 '+(d.audit_keep_days||90)+' 天'],['告警历史',(d.alert_rows||0).toLocaleString(),'var(--danger)','保留 '+(d.alert_keep_days||30)+' 天']].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div><div class="s">'+x[3]+'</div></div>'}).join('');
-    $('keepH').value=d.history_keep||24;$('keepA').value=d.audit_keep_days||90;$('keepAl').value=d.alert_keep_days||30;
+    $('dataStats').innerHTML=[['数据库体积',fmtBytes(d.db_size),'var(--brand)',esc(d.db_path||'')],['监控历史',(d.history_rows||0).toLocaleString(),'var(--info)',d.oldest?('最早 '+d.oldest):'暂无数据'],['操作日志',(d.audit_rows||0).toLocaleString(),'var(--purple)','保留 '+(d.audit_keep_days||90)+' 天'],['告警历史',(d.alert_rows||0).toLocaleString(),'var(--danger)','保留 '+(d.alert_keep_days||30)+' 天'],['SLA 采样',(d.status_rows||0).toLocaleString(),'var(--success)','保留 '+(d.status_keep_days||90)+' 天']].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div><div class="s">'+x[3]+'</div></div>'}).join('');
+    $('keepH').value=d.history_keep||24;$('keepA').value=d.audit_keep_days||90;$('keepAl').value=d.alert_keep_days||30;$('keepS').value=d.status_keep_days||90;
   }).catch(function(){});
 }
-function saveRetention(){post('/api/settings/data/retention',{history_hours:$('keepH').value,audit_days:$('keepA').value,alert_days:$('keepAl').value}).then(check).then(function(){toast('策略已保存','ok')}).catch(function(e){toast(e.message,'err')})}
+function saveRetention(){post('/api/settings/data/retention',{history_hours:$('keepH').value,audit_days:$('keepA').value,alert_days:$('keepAl').value,status_days:$('keepS').value}).then(check).then(function(){toast('策略已保存','ok')}).catch(function(e){toast(e.message,'err')})}
 function exportD(t,f){window.location.href='/api/settings/data/export?type='+t+'&format='+f;toast('导出已开始','ok')}
 function backupDB(){var m=$('backupMsg');m.style.display='block';m.textContent='正在生成备份并校验…';var f=document.createElement('iframe');f.style.display='none';f.src='/api/settings/data/backup';document.body.appendChild(f);setTimeout(function(){document.body.removeChild(f)},120000);setTimeout(function(){m.textContent='备份文件已开始下载。若未弹出请检查浏览器拦截。'},1500)}
-function cleanup(mode){var n={expired:'按策略清理监控历史',all:'清空全部监控历史',alerts:'清空告警历史'}[mode];askConfirm(n,'确认执行「'+n+'」？此操作不可撤销，建议先备份。',function(){post('/api/settings/data/cleanup',{mode:mode}).then(check).then(function(r){toast('已删除 '+r.deleted+' 条','ok');loadDataStats()}).catch(function(){})})}
+function cleanup(mode){var n={expired:'按策略清理监控历史',all:'清空全部监控历史',alerts:'清空告警历史'}[mode];askConfirm(n,'确认执行「'+n+'」？此操作不可撤销，建议先备份。',function(){post('/api/settings/data/cleanup',{mode:mode}).then(checkOK).then(function(r){toast('已删除 '+r.deleted+' 条','ok');loadDataStats()}).catch(function(e){toast(e.message||'清理失败','err')})})}
 
 /* ---------- 外观设置面板 ---------- */
 /* 强调色色板：明/暗两套派生变量（与 app.css Design Tokens 同源） */
@@ -1657,7 +1731,7 @@ function loadSecurity(){
   fetch('/api/settings/account/security').then(function(r){return r.json()}).then(function(d){
     $('secHint').innerHTML='同一来源连续失败 <b>'+d.max_fails+' 次</b>后锁定 <b>'+d.lock_minutes+' 分钟</b>，计数在 <b>'+d.window_minutes+' 分钟</b>内有效。按真实 TCP 来源计数，不采信 X-Forwarded-For；不按用户名锁定（避免被用作 DoS）。密码哈希 bcrypt cost '+d.bcrypt_cost+'。';
     $('secBody').innerHTML=(d.entries||[]).length?d.entries.map(function(e){
-      return '<tr><td class="mono">'+esc(e.ip)+'</td><td>'+e.fails+'</td><td>'+(e.locked?'<span class="badge err">锁定 '+e.left_sec+'s</span>':'<span class="badge warn">计数中</span>')+'</td><td class="mono">'+esc(e.first_at)+'</td><td><button class="btn btn-xs" onclick="unlock(\''+esc(e.ip)+'\')">解除</button></td></tr>';
+      return '<tr><td class="mono">'+esc(e.ip)+'</td><td>'+e.fails+'</td><td>'+(e.locked?'<span class="badge err">锁定 '+e.left_sec+'s</span>':'<span class="badge warn">计数中</span>')+'</td><td class="mono">'+esc(e.first_at)+'</td><td><button class="btn btn-xs" onclick="unlock(\''+escJs(e.ip)+'\')">解除</button></td></tr>';
     }).join(''):'<tr><td colspan="5" class="empty">没有失败记录</td></tr>';
   }).catch(function(){});
 }
@@ -1766,24 +1840,31 @@ function exportAuditCsv(){
 }
 function clearAuditAll(){
   askConfirm('全部清空操作日志','将删除<b>全部</b>操作记录，包括登录、修改、删除等所有审计追溯信息，此操作不可恢复。',function(){
-    post('/api/settings/audit/clear',{all:1}).then(check).then(function(r){
+    post('/api/settings/audit/clear',{all:1}).then(checkOK).then(function(r){
       toast('已清空全部 '+r.deleted+' 条操作记录','ok');loadAudit(1);
       loadSystemInfo();
     }).catch(function(e){toast(e.message||'清空失败','err')});
-  });
+  },true); // 文案含 <b>，启用 HTML 渲染
 }
 
 /* ---------- 批量操作 ---------- */
+/* 全选框在 nodeContainer 之外，容器事件委托捕获不到，必须在 init 里显式绑定一次。
+   行内 .t-check 已由 nodeContainer 的 change 委托处理，这里不重复绑定。 */
 function updateBulkSelection(){
-  $$('.t-check').forEach(function(cb){cb.onchange=function(){var id=cb.getAttribute('data-id');if(cb.checked)S.selected.add(id);else S.selected.delete(id);updateBulkBar()}});
-  var all=$('bulkSelectAll');if(all)all.onchange=function(){var ids=sortedIds();ids.forEach(function(id){if(all.checked)S.selected.add(id);else S.selected.delete(id)});renderNodes()};
+  var all=$('bulkSelectAll');if(!all||all.dataset.ready)return;
+  all.dataset.ready='1';
+  all.onchange=function(){
+    var ids=sortedIds(); // 只作用于当前筛选/排序后的可见节点
+    ids.forEach(function(id){if(all.checked)S.selected.add(id);else S.selected.delete(id)});
+    updateBulkBar();renderNodes();
+  };
 }
 function runBulk(){
   var a=$('bulkAction').value;if(!a){toast('请选择操作','warn');return}
   var ids=Array.from(S.selected);if(!ids.length){toast('请先勾选节点','warn');return}
   var val=($('bulkValue').value||'').trim();
   if(a==='group'&&!val){toast('请填写分组名称','warn');return}
-  var go=function(){postJSON('/api/settings/nodes/batch',{action:a,ids:ids,value:val}).then(check).then(function(r){toast('已执行，影响 '+r.count+' 个节点','ok');S.selected.clear();panelLoaded.nodes=0;loadStats().then(function(){renderNodes();renderSettingsNodes();renderGroupMgr()})}).catch(function(){toast('执行失败','err')})};
+  var go=function(){postJSON('/api/settings/nodes/batch',{action:a,ids:ids,value:val}).then(checkOK).then(function(r){toast('已执行，影响 '+r.count+' 个节点','ok');S.selected.clear();panelLoaded.nodes=0;loadStats().then(function(){renderNodes();renderSettingsNodes();renderGroupMgr()})}).catch(function(e){toast(e.message||'执行失败','err')})};
   if(a==='delete')askConfirm('删除节点','确认删除选中的 '+ids.length+' 个节点？仍在线者会收到停止指令。',go);
   else if(a==='update')askConfirm('下发更新','向 '+ids.length+' 个节点下发更新指令？节点会自动重启。',go);
   else go();
@@ -1838,9 +1919,10 @@ function runBulk(){
   });
   $('bulkAction').addEventListener('change',function(){$('bulkValue').style.display=this.value==='group'?'':'none'});
   $('bulkRun').onclick=runBulk;
+  updateBulkSelection(); // 全选框位于 nodeContainer 之外，容器委托覆盖不到
   // 告警
   $('alertKindFilter').addEventListener('change',renderAlertsView);
-  var ack=$('ackAllBtn');if(ack)ack.onclick=function(){askConfirm('确认全部告警','清除所有节点的告警状态？故障仍存在时会在下一轮重新告警。',function(){postJSON('/api/settings/alerts/ack-bulk',{all:true}).then(check).then(function(r){toast('已确认 '+r.count+' 条','ok');loadAlerts(true)}).catch(function(){})})};
+  var ack=$('ackAllBtn');if(ack)ack.onclick=function(){askConfirm('确认全部告警','清除所有节点的告警状态？故障仍存在时会在下一轮重新告警。',function(){postJSON('/api/settings/alerts/ack-bulk',{all:true}).then(checkOK).then(function(r){toast('已确认 '+r.count+' 条','ok');loadAlerts(true)}).catch(function(e){toast(e.message||'操作失败','err')})})};
   // 事件 / 诊断
   $('eventsRefresh').onclick=function(){loadEvents(true);toast('已刷新','ok')};
   $('diagRefresh').onclick=function(){loadDiag(true)};
@@ -1850,7 +1932,8 @@ function runBulk(){
   $('targetFilter').addEventListener('click',function(e){var b=e.target.closest('button[data-f]');if(!b)return;targetState.filter=b.getAttribute('data-f');$$('#targetFilter button').forEach(function(x){x.classList.toggle('on',x===b)});renderTargetsTable()});
   $('targetRange').addEventListener('click',function(e){var b=e.target.closest('button[data-h]');if(!b)return;targetState.hours=+b.getAttribute('data-h');$$('#targetRange button').forEach(function(x){x.classList.toggle('on',x===b)});loadTargetHistory()});
   $('targetExport').onclick=exportTargets;$('targetImportBtn').onclick=importTargets;
-  $('rangeSelect').addEventListener('change',function(){if(S.view==='dashboard')renderCharts();if(S.view==='analytics')loadOverviewHistory()});
+  // 时间范围选择：概览与分析都走数据库历史聚合（S.trend 只有约 5 分钟内存数据）
+  $('rangeSelect').addEventListener('change',function(){S.range=+this.value||60;S.historyMode=true;loadOverviewHistory()});
   // 分析
   $('analyticsNode').addEventListener('change',renderAnalytics);
   // 命令面板

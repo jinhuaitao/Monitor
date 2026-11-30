@@ -67,8 +67,14 @@ func runServer(port string) {
 	// 首次运行随机生成并持久化 —— 纯随机意味着面板每次重启（含自更新重启）
 	// 都会作废所有已登录会话，管理员会被反复踢下线。
 	store := cookie.NewStore(loadOrCreateSessionKey())
-	// 安全增强: Cookie 属性设置
-	store.Options(sessions.Options{Path: "/", MaxAge: 3600 * 24, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	// 安全增强: Cookie 属性设置。
+	// Secure 需按面板地址决定：纯 HTTP 部署设 true 会导致永远无法登录，
+	// 配了 HTTPS 反代/地址时则必须加上，避免 Cookie 经明文链路传输。
+	secureCookie := false
+	globalConfig.RLock()
+	secureCookie = strings.HasPrefix(strings.ToLower(globalConfig.ServerURL), "https://")
+	globalConfig.RUnlock()
+	store.Options(sessions.Options{Path: "/", MaxAge: 3600 * 24, HttpOnly: true, Secure: secureCookie, SameSite: http.SameSiteStrictMode})
 	r.Use(sessions.Sessions("mysession", store))
 
 	// 下载程序本体：按 ?arch= 分发对应架构的 Agent 二进制。
@@ -139,6 +145,11 @@ func runServer(port string) {
 	r.GET("/assets/app.css", func(c *gin.Context) {
 		c.Header("Cache-Control", "public, max-age=3600")
 		c.Data(http.StatusOK, "text/css; charset=utf-8", appCSS)
+	})
+	// Chart.js 本地内嵌（单文件二进制、内网可用）
+	r.GET("/assets/chart.js", func(c *gin.Context) {
+		c.Header("Cache-Control", "public, max-age=3600")
+		c.Data(http.StatusOK, "application/javascript; charset=utf-8", chartJS)
 	})
 	// 游客公开页脚本（只读快照渲染，不含任何管理逻辑）
 	r.GET("/assets/guest.js", func(c *gin.Context) {
@@ -297,7 +308,7 @@ func runServer(port string) {
 		if left > 0 {
 			msg = fmt.Sprintf("用户名或密码错误，还可尝试 %d 次", left)
 		} else {
-			msg = "失败次数过多，账号已临时锁定，请稍后重试"
+			msg = "失败次数过多，来源 IP 已被临时锁定，请稍后重试"
 		}
 		c.Redirect(302, "/login?err="+url.QueryEscape(msg))
 	})
@@ -450,6 +461,17 @@ func runServer(port string) {
 
 		api.GET("/stats", func(c *gin.Context) {
 			isAdmin := isAdminSession(c)
+			// 游客可见节点页关闭时，接口层同样不泄露节点数据。
+			// 此前只靠模板/前端隐藏入口，直接 GET /api/stats 仍能拿到全部节点快照。
+			if !isAdmin {
+				globalConfig.RLock()
+				guestNodes := globalConfig.GuestNodes
+				globalConfig.RUnlock()
+				if !guestNodes {
+					c.JSON(200, gin.H{})
+					return
+				}
+			}
 
 			// 1. 获取所有数据库中的节点
 			var nodes []Node

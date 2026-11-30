@@ -74,6 +74,8 @@ var (
 		// === 数据保留 ===
 		HistoryKeepHours int
 		AuditKeepDays    int
+		// SLA 在线状态采样保留天数：与操作日志保留期无关，默认 90
+		StatusKeepDays int
 		// === 会话版本：改密码后自增，旧 Cookie 立即失效 ===
 		SessionEpoch string
 		// === Cookie 签名密钥：首次运行随机生成后持久化，重启后登录态不丢 ===
@@ -207,6 +209,7 @@ func loadGlobalConfig() {
 	globalConfig.GuestNodes = true
 	globalConfig.HistoryKeepHours = 24
 	globalConfig.AuditKeepDays = 90
+	globalConfig.StatusKeepDays = 90
 	globalConfig.HeartbeatSec = 5
 	globalConfig.PingSec = 20
 	globalConfig.SessionEpoch = ""
@@ -294,6 +297,11 @@ func loadGlobalConfig() {
 			globalConfig.HistoryKeepHours, _ = strconv.Atoi(c.Value)
 		case "audit_keep_days":
 			globalConfig.AuditKeepDays, _ = strconv.Atoi(c.Value)
+		case "status_keep_days":
+			globalConfig.StatusKeepDays, _ = strconv.Atoi(c.Value)
+			if globalConfig.StatusKeepDays < 30 {
+				globalConfig.StatusKeepDays = 90 // 太短会让 30 天 SLA 失真
+			}
 		// === 访客可见性 ===
 		case "guest_nodes":
 			globalConfig.GuestNodes = c.Value == "1"
@@ -338,6 +346,7 @@ func loadGlobalConfig() {
 		"alert_keep_days":    strconv.Itoa(globalConfig.AlertKeepDays),
 		"history_keep_hours": strconv.Itoa(globalConfig.HistoryKeepHours),
 		"audit_keep_days":    strconv.Itoa(globalConfig.AuditKeepDays),
+		"status_keep_days":   strconv.Itoa(globalConfig.StatusKeepDays),
 		"heartbeat_sec":      strconv.Itoa(globalConfig.HeartbeatSec),
 		"ping_sec":           strconv.Itoa(globalConfig.PingSec),
 	}
@@ -348,6 +357,15 @@ func loadGlobalConfig() {
 	}
 }
 
-func saveConfig(k, v string) {
-	db.Clauses(clause.OnConflict{UpdateAll: true}).Create(&AppConfig{Key: k, Value: v})
+func saveConfig(k, v string) error {
+	// 之前静默丢弃错误：配置「内存生效、重启回退」时用户完全无感知。
+	// 返回 error 供关键接口向上汇报，普通调用也可忽略返回值（Go 允许）。
+	if db == nil {
+		return errors.New("数据库未初始化")
+	}
+	res := db.Clauses(clause.OnConflict{UpdateAll: true}).Create(&AppConfig{Key: k, Value: v})
+	if res.Error != nil {
+		log.Printf("保存配置 %s 失败: %v", k, res.Error)
+	}
+	return res.Error
 }

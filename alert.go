@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // onlineWindow 判定「节点在线」的时间窗口。
@@ -171,7 +172,7 @@ func resolveAlert(agentID, nodeName, kind, msg string) {
 // clearNodeAlertState 节点被删除后清掉它的状态，防止 map 无限增长
 func clearNodeAlertState(agentID string) {
 	alertStates.Lock()
-	for _, kind := range []string{"offline", "cpu", "mem", "disk"} {
+	for _, kind := range []string{"offline", "cpu", "mem", "disk", "load"} {
 		delete(alertStates.m, alertStateKey(agentID, kind))
 	}
 	for key := range alertStates.m {
@@ -389,8 +390,12 @@ func findTargetConfig(targets []PingTargetConfig, target string) (PingTargetConf
 // 4 核机器 load1=8 与 1 核机器 load1=2 都属于 200% 负载。
 func checkLoad(agentID, display string, load1 float64, cores int, rule AlertRule) {
 	if rule.Load <= 0 || load1 <= 0 {
+		// 无论规则关闭还是采集数据缺失，都要解除此前已触发的负载告警，
+		// 否则旧告警会一直挂在「活跃告警」里。
 		if rule.Load <= 0 {
 			resolveAlert(agentID, display, "load", "✅ 负载告警规则已关闭")
+		} else {
+			resolveAlert(agentID, display, "load", "✅ 负载数据缺失，已解除告警")
 		}
 		return
 	}
@@ -681,26 +686,31 @@ func registerAlertRoutes(auth *gin.RouterGroup) {
 		kind := cleanField(c.Query("kind"), 16)
 		agentID := cleanField(c.Query("id"), 64)
 
-		tx := db.Model(&AlertEvent{})
-		if kind != "" && kind != "all" {
-			tx = tx.Where("kind = ?", kind)
-		}
-		if agentID != "" {
-			tx = tx.Where("agent_id = ?", agentID)
+		// 每次查询都重新构造条件：Count 之后再复用同一个 *gorm.DB 会把
+		// 计数语句状态带给后续查询（统计口径与列表必须一致）。
+		build := func() *gorm.DB {
+			tx := db.Model(&AlertEvent{})
+			if kind != "" && kind != "all" {
+				tx = tx.Where("kind = ?", kind)
+			}
+			if agentID != "" {
+				tx = tx.Where("agent_id = ?", agentID)
+			}
+			return tx
 		}
 
 		var total int64
-		tx.Count(&total)
+		build().Count(&total)
 
 		rows := make([]AlertEvent, 0, limit)
-		tx.Order("created_at DESC").Limit(limit).Find(&rows)
+		build().Order("created_at DESC").Limit(limit).Find(&rows)
 
-		// 按类型统计，让「告警设置」页一眼看出哪类问题最多
+		// 按类型统计：与当前 kind/节点筛选口径一致
 		var byKind = make([]struct {
 			Kind  string `json:"kind"`
 			Count int64  `json:"count"`
 		}, 0)
-		db.Model(&AlertEvent{}).Select("kind, count(*) as count").Group("kind").Scan(&byKind)
+		build().Select("kind, count(*) as count").Group("kind").Scan(&byKind)
 
 		c.JSON(200, gin.H{
 			"total":   total,

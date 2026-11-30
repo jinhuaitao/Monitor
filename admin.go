@@ -480,15 +480,17 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 		}
 		cacheMutex.RUnlock()
 
-		var historyRows, auditRows, alertRows int64
+		var historyRows, auditRows, alertRows, statusRows int64
 		db.Model(&MonitorHistory{}).Count(&historyRows)
 		db.Model(&AuditLog{}).Count(&auditRows)
 		db.Model(&AlertEvent{}).Count(&alertRows)
+		db.Model(&NodeStatusSample{}).Count(&statusRows)
 
 		globalConfig.RLock()
 		keepHours := globalConfig.HistoryKeepHours
 		auditDays := globalConfig.AuditKeepDays
 		alertDays := globalConfig.AlertKeepDays
+		statusDays := globalConfig.StatusKeepDays
 		globalConfig.RUnlock()
 
 		// 面板所在主机的硬件规格。静态部分走 sync.Once 缓存，
@@ -503,43 +505,45 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 		}
 
 		c.JSON(200, gin.H{
-			"hostname":        hs.Hostname,
-			"kernel":          hs.Kernel,
-			"os_name":         hs.OSName,
-			"cpu_model":       hs.CPUModel,
-			"cpu_cores":       hs.CPUCores,
-			"cpu_mhz":         hs.CPUMhz,
-			"mem_total":       hMemTotal,
-			"mem_used":        hMemUsed,
-			"disk_total":      hDiskTotal,
-			"disk_used":       hDiskUsed,
-			"disk_path":       hs.DiskPath,
-			"version":         displayVersion(),
-			"commit":          BuildCommit,
-			"build_time":      BuildTime,
-			"go_version":      runtime.Version(),
-			"platform":        runtime.GOOS + "/" + runtime.GOARCH,
-			"started_at":      panelStart.Format(time.RFC3339),
-			"uptime_sec":      int64(time.Since(panelStart).Seconds()),
-			"mem_alloc":       ms.Alloc,
-			"mem_sys":         ms.Sys,
-			"num_gc":          ms.NumGC,
-			"goroutines":      runtime.NumGoroutine(),
-			"db_path":         databasePath(),
-			"db_size":         databaseSize(),
-			"history_rows":    historyRows,
-			"audit_rows":      auditRows,
-			"alert_rows":      alertRows,
-			"node_total":      totalNodes - deniedNodes,
-			"node_online":     onlineNodes,
-			"node_denied":     deniedNodes,
-			"node_pending":    pendingNodes,
-			"admin_count":     userRows,
-			"online_window":   int(onlineWindow.Seconds()),
-			"login_guard":     loginGuardSize(),
-			"history_keep":    keepHours,
-			"audit_keep_days": auditDays,
-			"alert_keep_days": alertDays,
+			"hostname":         hs.Hostname,
+			"kernel":           hs.Kernel,
+			"os_name":          hs.OSName,
+			"cpu_model":        hs.CPUModel,
+			"cpu_cores":        hs.CPUCores,
+			"cpu_mhz":          hs.CPUMhz,
+			"mem_total":        hMemTotal,
+			"mem_used":         hMemUsed,
+			"disk_total":       hDiskTotal,
+			"disk_used":        hDiskUsed,
+			"disk_path":        hs.DiskPath,
+			"version":          displayVersion(),
+			"commit":           BuildCommit,
+			"build_time":       BuildTime,
+			"go_version":       runtime.Version(),
+			"platform":         runtime.GOOS + "/" + runtime.GOARCH,
+			"started_at":       panelStart.Format(time.RFC3339),
+			"uptime_sec":       int64(time.Since(panelStart).Seconds()),
+			"mem_alloc":        ms.Alloc,
+			"mem_sys":          ms.Sys,
+			"num_gc":           ms.NumGC,
+			"goroutines":       runtime.NumGoroutine(),
+			"db_path":          databasePath(),
+			"db_size":          databaseSize(),
+			"history_rows":     historyRows,
+			"audit_rows":       auditRows,
+			"alert_rows":       alertRows,
+			"node_total":       totalNodes - deniedNodes,
+			"node_online":      onlineNodes,
+			"node_denied":      deniedNodes,
+			"node_pending":     pendingNodes,
+			"admin_count":      userRows,
+			"online_window":    int(onlineWindow.Seconds()),
+			"login_guard":      loginGuardSize(),
+			"history_keep":     keepHours,
+			"audit_keep_days":  auditDays,
+			"alert_keep_days":  alertDays,
+			"status_keep_days": statusDays,
+			"status_rows":      statusRows,
 		})
 	})
 
@@ -778,10 +782,11 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 
 	// ---------- 数据管理 ----------
 	auth.GET("/settings/data/stats", func(c *gin.Context) {
-		var historyRows, auditRows, alertRows int64
+		var historyRows, auditRows, alertRows, statusRows int64
 		db.Model(&MonitorHistory{}).Count(&historyRows)
 		db.Model(&AuditLog{}).Count(&auditRows)
 		db.Model(&AlertEvent{}).Count(&alertRows)
+		db.Model(&NodeStatusSample{}).Count(&statusRows)
 
 		var oldest, newest MonitorHistory
 		db.Order("created_at ASC").Limit(1).Find(&oldest)
@@ -797,20 +802,23 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 		keepHours := globalConfig.HistoryKeepHours
 		auditDays := globalConfig.AuditKeepDays
 		alertDays := globalConfig.AlertKeepDays
+		statusDays := globalConfig.StatusKeepDays
 		globalConfig.RUnlock()
 
 		res := gin.H{
-			"db_path":         databasePath(),
-			"db_size":         databaseSize(),
-			"history_rows":    historyRows,
-			"audit_rows":      auditRows,
-			"alert_rows":      alertRows,
-			"by_type":         byType,
-			"history_keep":    keepHours,
-			"audit_keep_days": auditDays,
-			"alert_keep_days": alertDays,
-			"oldest":          "",
-			"newest":          "",
+			"db_path":          databasePath(),
+			"db_size":          databaseSize(),
+			"history_rows":     historyRows,
+			"audit_rows":       auditRows,
+			"alert_rows":       alertRows,
+			"by_type":          byType,
+			"history_keep":     keepHours,
+			"audit_keep_days":  auditDays,
+			"alert_keep_days":  alertDays,
+			"status_keep_days": statusDays,
+			"status_rows":      statusRows,
+			"oldest":           "",
+			"newest":           "",
 		}
 		if !oldest.CreatedAt.IsZero() {
 			res["oldest"] = oldest.CreatedAt.Format("2006-01-02 15:04:05")
@@ -825,6 +833,16 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 		hours, err1 := strconv.Atoi(c.PostForm("history_hours"))
 		auditDays, err2 := strconv.Atoi(c.PostForm("audit_days"))
 		alertDays, err3 := strconv.Atoi(c.PostForm("alert_days"))
+		// 兼容老客户端：不传时沿用当前配置
+		statusDays := globalConfig.StatusKeepDays
+		if v := c.PostForm("status_days"); v != "" {
+			var err error
+			statusDays, err = strconv.Atoi(v)
+			if err != nil {
+				c.String(400, "参数格式不正确")
+				return
+			}
+		}
 		if err1 != nil || err2 != nil || err3 != nil {
 			c.String(400, "参数格式不正确")
 			return
@@ -842,14 +860,20 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 			c.String(400, "告警历史保留天数需在 1 ~ 3650 天之间")
 			return
 		}
+		if statusDays < 30 || statusDays > 3650 {
+			c.String(400, "SLA 采样保留天数需在 30 ~ 3650 天之间")
+			return
+		}
 
 		saveConfig("history_keep_hours", strconv.Itoa(hours))
 		saveConfig("audit_keep_days", strconv.Itoa(auditDays))
 		saveConfig("alert_keep_days", strconv.Itoa(alertDays))
+		saveConfig("status_keep_days", strconv.Itoa(statusDays))
 		globalConfig.Lock()
 		globalConfig.HistoryKeepHours = hours
 		globalConfig.AuditKeepDays = auditDays
 		globalConfig.AlertKeepDays = alertDays
+		globalConfig.StatusKeepDays = statusDays
 		globalConfig.Unlock()
 
 		audit(c, "retention_save", "",
@@ -1329,7 +1353,7 @@ func compactDatabase() {
 // cleanupExpiredStatusSamples 在线状态采样保留 90 天（比监控历史长，用于 SLA 统计）
 func cleanupExpiredStatusSamples() int64 {
 	globalConfig.RLock()
-	days := globalConfig.AuditKeepDays
+	days := globalConfig.StatusKeepDays
 	globalConfig.RUnlock()
 	if days < 30 {
 		days = 90

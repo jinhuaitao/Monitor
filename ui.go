@@ -31,3 +31,8 @@ var appCSS []byte
 
 //go:embed assets/web/guest.js
 var guestJS []byte
+
+// Chart.js 随二进制分发：内网/离线环境也能正常渲染图表，不再依赖公共 CDN
+//
+//go:embed assets/web/chart.umd.min.js
+var chartJS []byte

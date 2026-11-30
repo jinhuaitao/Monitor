@@ -499,6 +499,7 @@ func tryDownload(url, dest, wantSHA string) error {
 		}
 	}
 	if err := os.Chmod(tmp, 0755); err != nil {
+		os.Remove(tmp) // 与其他失败分支一致，别把临时文件留在磁盘上
 		return err
 	}
 	return os.Rename(tmp, dest)
@@ -655,7 +656,8 @@ func startServerUpdate() {
 			failUpdateState(err.Error())
 			return
 		}
-		if !hasUpdate(BuildVersion, rel.Version) {
+		// 用展示版本而非原始 BuildVersion（本地构建是 "dev"，会导致永远提示有更新）
+		if !hasUpdate(displayVersion(), rel.Version) {
 			doneUpdateState("当前已是最新版本 " + rel.Version)
 			return
 		}

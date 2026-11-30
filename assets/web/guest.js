@@ -13,7 +13,8 @@ function esc(t) {
   if (t === null || t === undefined) return '';
   return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
-function one(v) { return (Math.round(Number(v) || 0) ) }
+// 与控制台 app.js 的 one() 保持同一口径：一位小数，避免同指标两页显示不同
+function one(v) { return (Math.round((Number(v) || 0) * 10) / 10).toFixed(1) }
 function flag(cc) {
   if (!cc || cc.length !== 2) return '🏳️';
   return String.fromCodePoint.apply(null, cc.toUpperCase().split('').map(function (c) { return 127397 + c.charCodeAt() }));
@@ -196,8 +197,11 @@ function closeGuestDetail() {
   gDetailOpen = false; detailId = null;
   $('gDetail').classList.remove('open');
 }
-// 卡片点击委托（节点列表每次重建 innerHTML，绑容器最稳）
-$('gNodes').addEventListener('click', function (e) {
+// 卡片点击委托（节点列表每次重建 innerHTML，绑容器最稳）。
+// 管理员关闭「游客可见节点页」后 #gNodes 不会渲染 —— 必须判空，
+// 否则顶层 TypeError 会中断整个脚本，连汇总指标都不再加载。
+var gNodesEl = $('gNodes');
+if (gNodesEl) gNodesEl.addEventListener('click', function (e) {
   var card = e.target.closest('.node-card'); if (!card) return;
   openGuestDetail(card.getAttribute('data-id'));
 });
@@ -208,6 +212,8 @@ document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && gD
 /* ---------- 数据加载 ---------- */
 function loadAll() {
   fetch('/api/overview').then(function (r) { return r.json() }).then(renderKpi).catch(function () {});
+  // 开关关闭时不请求节点快照：后端已按 GuestNodes 拒绝，前端也不必白白轮询
+  if (!G.guestNodes) return;
   fetch('/api/stats').then(function (r) { return r.json() }).then(renderNodes).then(function () {
     // 抽屉打开期间数据自动刷新时，详情内容同步更新
     if (gDetailOpen) renderGuestDetail();

@@ -32,10 +32,7 @@ func probeTarget(t PingTargetConfig) (int64, string) {
 		return probeHTTP(t.Target, timeout, t.Expect, t.Insecure)
 	case "tcp":
 		start := time.Now()
-		addr := t.Target
-		if !strings.Contains(addr, ":") {
-			addr += ":80"
-		}
+		addr := tcpDialAddr(t.Target)
 		conn, err := net.DialTimeout("tcp", addr, timeout)
 		if err != nil {
 			return -1, "TCP 连接失败: " + err.Error()
@@ -129,6 +126,19 @@ func targetHost(t PingTargetConfig) string {
 		// 无端口且含冒号：裸 IPv6 地址（SplitHostPort 无法解析这种形态）
 		return t.Target
 	}
+}
+
+// tcpDialAddr 把目标补全成 net.DialTimeout 可接受的 host:port。
+// 裸 IPv6 字面量含多个冒号，直接传给 DialTimeout 会报 missing port；
+// 必须加方括号再补默认端口。
+func tcpDialAddr(target string) string {
+	if ip := net.ParseIP(target); ip != nil && ip.To4() == nil {
+		return net.JoinHostPort(target, "80")
+	}
+	if !strings.Contains(target, ":") {
+		return target + ":80"
+	}
+	return target
 }
 
 // isIPv6Target 判断目标是否为 IPv6 字面量地址。域名一律返回 false

@@ -48,8 +48,9 @@ func registerEventRoutes(auth *gin.RouterGroup) {
 					level = "info"
 				}
 				title := strings.ReplaceAll(a.Message, "\n", " · ")
-				if len(title) > 120 {
-					title = title[:120] + "…"
+				// 按 rune 截断：中文一个字符 3 字节，用 title[:120] 会切出乱码
+				if r := []rune(title); len(r) > 120 {
+					title = string(r[:120]) + "…"
 				}
 				events = append(events, timelineEvent{
 					ID:        "al-" + itoa64(int64(a.ID)),

@@ -70,7 +70,9 @@ func silenceMatches(s AlertSilence, agentID, kind, target string, now time.Time)
 	if s.Kind != "" && s.Kind != kind && s.Kind != "all" {
 		return false
 	}
-	if s.Target != "" && target != "" && s.Target != target {
+	// 规则指定了目标就必须匹配目标；离线/CPU 等非目标告警的 target 为空，
+	// 不能被一条「仅静默某个目标」的规则误伤。
+	if s.Target != "" && s.Target != target {
 		return false
 	}
 	return true
