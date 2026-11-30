@@ -1661,28 +1661,106 @@ function unlockAll(){askConfirm('解除全部锁定','清空全部登录失败�
 
 /* ---------- 操作日志面板 ---------- */
 function auditPanelHTML(){return ''+
-'<div class="toolbar"><input class="input" id="auditQ" style="flex:1;min-width:160px" placeholder="搜索操作者 / 对象 / 详情 / IP…" onkeydown="if(event.key===\'Enter\')loadAudit(1)"><select class="select select-sm" id="auditAction"><option value="all">全部动作</option></select><button class="btn btn-sm btn-primary" onclick="loadAudit(1)">查询</button><button class="btn btn-sm" onclick="clearAudit()">清理旧记录</button><button class="btn btn-sm btn-danger" onclick="clearAuditAll()">全部清空</button></div>'+
+'<div class="stat-row" id="auditStats"></div>'+
+'<div class="toolbar">'+
+  '<div class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="text" id="auditQ" placeholder="搜索操作者 / 对象 / 详情 / IP…" autocomplete="new-password" spellcheck="false"></div>'+
+  '<select class="select select-sm" id="auditAction"><option value="all">全部动作</option></select>'+
+  '<select class="select select-sm" id="auditStatus"><option value="all">全部结果</option><option value="ok">仅成功</option><option value="fail">仅失败</option></select>'+
+  '<input class="input" type="date" id="auditFrom" style="width:132px;height:28px" title="开始日期"><span class="card-sub">至</span><input class="input" type="date" id="auditTo" style="width:132px;height:28px" title="结束日期">'+
+  '<button class="btn btn-sm" onclick="resetAuditFilters()">重置</button>'+
+  '<span style="flex:1"></span>'+
+  '<button class="btn btn-sm" onclick="exportAuditCsv()">导出 CSV</button>'+
+  '<button class="btn btn-sm" onclick="clearAudit()">清理旧记录</button>'+
+  '<button class="btn btn-sm btn-danger" onclick="clearAuditAll()">全部清空</button>'+
+'</div>'+
 '<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>操作者</th><th>来源 IP</th><th>动作</th><th>详情</th></tr></thead><tbody id="auditBody"></tbody></table></div>'+
-'<div class="toolbar" style="margin-top:12px"><span class="card-sub" id="auditInfo">—</span><span style="flex:1"></span><button class="btn btn-xs" id="auditPrev">上一页</button><button class="btn btn-xs" id="auditNext">下一页</button></div>';
+'<div class="toolbar" style="margin-top:12px">'+
+  '<span class="card-sub" id="auditInfo">—</span><span style="flex:1"></span>'+
+  '<select class="select select-sm" id="auditSize"><option value="30">30 条/页</option><option value="50">50 条/页</option><option value="100">100 条/页</option></select>'+
+  '<button class="btn btn-xs" id="auditPrev">上一页</button>'+
+  '<input class="input" id="auditJump" type="number" min="1" style="width:64px;height:26px" title="输入页码，回车跳转">'+
+  '<button class="btn btn-xs" id="auditNext">下一页</button>'+
+'</div>';
+}
+/* 筛选控件只需绑定一次（面板 HTML 只注入一次） */
+var auditDebounce=null;
+function bindAuditControls(){
+  var q=$('auditQ');
+  if(q&&!q.dataset.ready){
+    q.dataset.ready='1';
+    // 实时搜索：停止输入 300ms 后自动查询，回车立即查
+    q.addEventListener('input',function(){clearTimeout(auditDebounce);auditDebounce=setTimeout(function(){loadAudit(1)},300)});
+    q.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();clearTimeout(auditDebounce);loadAudit(1)}});
+  }
+  [['auditStatus'],['auditAction'],['auditFrom'],['auditTo'],['auditSize']].forEach(function(p){
+    var el=$(p[0]);if(el&&!el.dataset.ready){el.dataset.ready='1';el.onchange=function(){loadAudit(1)}}
+  });
+  var jp=$('auditJump');
+  if(jp&&!jp.dataset.ready){jp.dataset.ready='1';jp.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();loadAudit(parseInt(this.value,10)||1)}})}
 }
 var auditPage=1;
 function loadAudit(page){
+  bindAuditControls();
   if(page<1)page=1;auditPage=page;
-  var q=$('auditQ').value.trim(),a=$('auditAction').value;
-  fetch('/api/settings/audit?page='+page+'&size=30&q='+encodeURIComponent(q)+'&action='+encodeURIComponent(a)).then(function(r){return r.json()}).then(function(d){
+  var sz=parseInt(($('auditSize')||{}).value,10)||30;
+  var params='page='+page+'&size='+sz+
+    '&q='+encodeURIComponent(($('auditQ').value||'').trim())+
+    '&action='+encodeURIComponent($('auditAction').value)+
+    '&status='+encodeURIComponent($('auditStatus').value)+
+    '&from='+encodeURIComponent($('auditFrom').value||'')+
+    '&to='+encodeURIComponent($('auditTo').value||'');
+  fetch('/api/settings/audit?'+params).then(function(r){return r.json()}).then(function(d){
+    // 概览统计：与筛选同口径
+    var st=$('auditStats');
+    if(st)st.innerHTML=[
+      ['今日操作',d.today||0,'var(--brand)','今天 0 点起'],
+      ['记录总数',(d.total||0).toLocaleString(),'var(--info)','当前筛选口径'],
+      ['失败操作',d.failed||0,(d.failed||0)>0?'var(--danger)':'var(--text-3)','含登录失败'],
+      ['动作类型',(d.actions||[]).length,'var(--purple)','去重统计']
+    ].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div><div class="s">'+x[3]+'</div></div>'}).join('');
+    // 明细行：超长详情截断悬停看全文
     $('auditBody').innerHTML=(d.items||[]).length?d.items.map(function(x){
-      return '<tr><td class="mono">'+esc((x.created_at||'').replace('T',' ').slice(0,19))+'</td><td>'+esc(x.username||'—')+'</td><td class="mono">'+esc(x.ip||'—')+'</td><td><span class="badge neutral">'+esc(auditName(x.action))+'</span></td><td>'+esc(x.detail||x.target||'')+(x.success?'':' <span class="badge err">失败</span>')+'</td></tr>';
-    }).join(''):'<tr><td colspan="5" class="empty">没有匹配的记录</td></tr>';
-    var pages=Math.max(1,Math.ceil((d.total||0)/30));
+      var raw=x.detail||x.target||'';
+      var det=esc(raw.length>80?raw.slice(0,80)+'…':raw);
+      if(raw.length>80)det='<span title="'+esc(raw)+'" style="cursor:help">'+det+'</span>';
+      return '<tr><td class="mono" style="white-space:nowrap">'+esc((x.created_at||'').replace('T',' ').slice(0,19))+'</td><td>'+esc(x.username||'—')+'</td><td class="mono">'+esc(x.ip||'—')+'</td><td>'+auditBadge(x.action)+'</td><td>'+det+(x.success?'':' <span class="badge err">失败</span>')+'</td></tr>';
+    }).join(''):'<tr><td colspan="5" class="empty"><div class="ic">📜</div><div class="t">没有匹配的记录</div><div class="s">调整筛选条件，或点击「重置」清空</div></td></tr>';
+    var pages=Math.max(1,Math.ceil((d.total||0)/sz));
     $('auditInfo').textContent='共 '+(d.total||0)+' 条 · 第 '+page+' / '+pages+' 页';
     $('auditPrev').disabled=page<=1;$('auditNext').disabled=page>=pages;
+    $('auditJump').value=page;$('auditJump').max=pages;
     var sel=$('auditAction'),cur=sel.value;
     sel.innerHTML='<option value="all">全部动作</option>'+(d.actions||[]).map(function(x){return '<option value="'+esc(x)+'">'+esc(auditName(x))+'</option>'}).join('');sel.value=cur||'all';
     $('auditPrev').onclick=function(){loadAudit(page-1)};$('auditNext').onclick=function(){loadAudit(page+1)};
   }).catch(function(){});
 }
-function auditName(a){var m={login:'登录',login_blocked:'登录限流',logout:'退出',setup:'初始化',password_change:'修改密码',username_change:'修改用户名',node_create:'新建节点',node_update:'更新节点',node_delete:'删除节点',node_batch:'批量操作',node_meta:'节点标记',token_change:'修改 Token',update_source:'修改更新源',agent_push:'下发更新',data_cleanup:'清理数据',db_backup:'备份数据库',audit_clear:'清理日志'};return m[a]||a||'—'}
-function clearAudit(){askConfirm('清理旧记录','删除保留期限（默认 90 天）之前的操作日志，近期记录保留。',function(){post('/api/settings/audit/clear',{days:90}).then(check).then(function(r){toast('已清理 '+r.deleted+' 条旧记录','ok');loadAudit(1)}).catch(function(){})})}
+function auditName(a){var m={login:'登录',login_blocked:'登录限流',logout:'退出',setup:'初始化',password_change:'修改密码',username_change:'修改用户名',node_create:'新建节点',node_update:'更新节点',node_delete:'删除节点',node_batch:'批量操作',node_meta:'节点标记',token_change:'修改 Token',update_source:'修改更新源',agent_push:'下发更新',data_cleanup:'清理数据',data_export:'导出数据',db_backup:'备份数据库',audit_clear:'清理日志',unlock:'解除锁定',unlock_all:'解除全部锁定'};return m[a]||a||'—'}
+/* 动作分类配色：删除/清理=红，修改/下发=橙，创建/备份/导出=绿，登录/初始化=蓝 */
+function auditBadge(a){
+  var cls='neutral';
+  if(/delete|cleanup|clear|blocked/.test(a))cls='err';
+  else if(/update|batch|change|push|rename|unlock/.test(a))cls='warn';
+  else if(/create|backup|export/.test(a))cls='ok';
+  else if(/login|logout|setup/.test(a))cls='brand';
+  return '<span class="badge '+cls+'">'+esc(auditName(a))+'</span>';
+}
+/* 重置全部筛选条件 */
+function resetAuditFilters(){
+  $('auditQ').value='';$('auditAction').value='all';$('auditStatus').value='all';
+  $('auditFrom').value='';$('auditTo').value='';
+  loadAudit(1);
+}
+/* 导出当前筛选结果：后端导出与列表共用同一套筛选参数，搜什么导什么 */
+function exportAuditCsv(){
+  var p='type=audit&format=csv&q='+encodeURIComponent(($('auditQ').value||'').trim())+
+    '&action='+encodeURIComponent($('auditAction').value)+
+    '&status='+encodeURIComponent($('auditStatus').value)+
+    '&from='+encodeURIComponent($('auditFrom').value||'')+
+    '&to='+encodeURIComponent($('auditTo').value||'');
+  window.location.href='/api/settings/data/export?'+p;
+  toast('导出已开始','ok');
+}
+function clearAudit(){askConfirm('清理旧记录','删除保留期限（默认 90 天）之前的操作日志，近期记录保留。',function(){post('/api/settings/audit/clear',{days:90}).then(check).then(function(r){toast('已清理 '+r.deleted+' 条旧记录','ok');loadAudit(1);loadSystemInfo()}).catch(function(){})})}
 function clearAuditAll(){
   askConfirm('全部清空操作日志','将删除<b>全部</b>操作记录，包括登录、修改、删除等所有审计追溯信息，此操作不可恢复。',function(){
     post('/api/settings/audit/clear',{all:1}).then(check).then(function(r){

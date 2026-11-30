@@ -696,6 +696,9 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 		}
 		q := cleanField(c.Query("q"), 64)
 		action := cleanField(c.Query("action"), 32)
+		status := cleanField(c.Query("status"), 8)
+		from := cleanField(c.Query("from"), 10)
+		to := cleanField(c.Query("to"), 10)
 
 		// 查询条件构造两次而不是复用同一个 *gorm.DB：
 		// Count 之后继续 Find 会把 count 的语句状态带过去
@@ -709,6 +712,19 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 			if action != "" && action != "all" {
 				tx = tx.Where("action = ?", action)
 			}
+			switch status {
+			case "ok":
+				tx = tx.Where("success = ?", true)
+			case "fail":
+				tx = tx.Where("success = ?", false)
+			}
+			if t, err := time.ParseInLocation("2006-01-02", from, time.Local); err == nil {
+				tx = tx.Where("created_at >= ?", t)
+			}
+			if t, err := time.ParseInLocation("2006-01-02", to, time.Local); err == nil {
+				// 结束日期按「当天结束」理解，避免当天记录被排除
+				tx = tx.Where("created_at < ?", t.AddDate(0, 0, 1))
+			}
 			return tx
 		}
 
@@ -721,12 +737,22 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 		var actions []string
 		db.Model(&AuditLog{}).Distinct().Order("action").Pluck("action", &actions)
 
+		// 概览统计：与当前筛选同口径（不含分页）
+		var todayCount, failCount int64
+		// 当地时区的今天 0 点；不能用 Truncate(24h)，它按 UTC 对齐会让 +8 时区的「今天」从早上 8 点起算
+		now := time.Now()
+		dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+		build().Where("created_at >= ?", dayStart).Count(&todayCount)
+		build().Where("success = ?", false).Count(&failCount)
+
 		c.JSON(200, gin.H{
 			"total":   total,
 			"page":    page,
 			"size":    size,
 			"items":   rows,
 			"actions": actions,
+			"today":   todayCount,
+			"failed":  failCount,
 		})
 	})
 
@@ -869,7 +895,28 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 			name = "audit"
 			header = []string{"时间", "操作者", "来源 IP", "动作", "对象", "详情", "结果"}
 			var list []AuditLog
-			db.Order("created_at DESC").Limit(100000).Find(&list)
+			// 导出与列表查询共用筛选条件：搜什么导什么
+			tx := db.Model(&AuditLog{})
+			if qs := cleanField(c.Query("q"), 64); qs != "" {
+				like := "%" + qs + "%"
+				tx = tx.Where("username LIKE ? OR target LIKE ? OR detail LIKE ? OR ip LIKE ?", like, like, like, like)
+			}
+			if act := cleanField(c.Query("action"), 32); act != "" && act != "all" {
+				tx = tx.Where("action = ?", act)
+			}
+			switch st := cleanField(c.Query("status"), 8); st {
+			case "ok":
+				tx = tx.Where("success = ?", true)
+			case "fail":
+				tx = tx.Where("success = ?", false)
+			}
+			if from, err := time.ParseInLocation("2006-01-02", cleanField(c.Query("from"), 10), time.Local); err == nil {
+				tx = tx.Where("created_at >= ?", from)
+			}
+			if to, err := time.ParseInLocation("2006-01-02", cleanField(c.Query("to"), 10), time.Local); err == nil {
+				tx = tx.Where("created_at < ?", to.AddDate(0, 0, 1))
+			}
+			tx.Order("created_at DESC").Limit(100000).Find(&list)
 			for _, v := range list {
 				okText := "成功"
 				if !v.Success {
