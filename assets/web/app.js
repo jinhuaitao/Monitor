@@ -1670,7 +1670,6 @@ function auditPanelHTML(){return ''+
   '<button class="btn btn-sm" onclick="resetAuditFilters()">重置</button>'+
   '<span style="flex:1"></span>'+
   '<button class="btn btn-sm" onclick="exportAuditCsv()">导出 CSV</button>'+
-  '<button class="btn btn-sm" onclick="clearAudit()">清理旧记录</button>'+
   '<button class="btn btn-sm btn-danger" onclick="clearAuditAll()">全部清空</button>'+
 '</div>'+
 '<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>操作者</th><th>来源 IP</th><th>动作</th><th>详情</th></tr></thead><tbody id="auditBody"></tbody></table></div>'+
@@ -1760,7 +1759,6 @@ function exportAuditCsv(){
   window.location.href='/api/settings/data/export?'+p;
   toast('导出已开始','ok');
 }
-function clearAudit(){askConfirm('清理旧记录','删除保留期限（默认 90 天）之前的操作日志，近期记录保留。',function(){post('/api/settings/audit/clear',{days:90}).then(check).then(function(r){toast('已清理 '+r.deleted+' 条旧记录','ok');loadAudit(1);loadSystemInfo()}).catch(function(){})})}
 function clearAuditAll(){
   askConfirm('全部清空操作日志','将删除<b>全部</b>操作记录，包括登录、修改、删除等所有审计追溯信息，此操作不可恢复。',function(){
     post('/api/settings/audit/clear',{all:1}).then(check).then(function(r){
