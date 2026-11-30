@@ -65,7 +65,7 @@ function applyBackground(){var l=$('bg-layer');if(!l)return;l.className='';l.sty
   else if(CFG.bgType==='custom'&&CFG.bgUrl){l.style.backgroundImage='url('+CFG.bgUrl+')';l.classList.add('wallpaper')}}
 
 /* ---------- 路由 ---------- */
-var VIEW_NAMES={dashboard:'概览',nodes:'节点',analytics:'分析',alerts:'告警中心',events:'事件流',targets:'监控目标',sla:'可用性 SLA',maintenance:'维护窗口',diagnostics:'健康诊断',settings:'系统设置'};
+var VIEW_NAMES={dashboard:'概览',nodes:'节点',analytics:'分析',alerts:'告警中心',events:'事件流',targets:'监控目标',sla:'可用性 SLA',diagnostics:'健康诊断',settings:'系统设置'};
 function navigate(view,panel){
   if(!VIEW_NAMES[view])view='dashboard';
   // 访客白名单：未登录只可进入 概览/分析，节点页另受"游客可见节点页"开关控制
@@ -90,7 +90,6 @@ function loadView(view){
   if(view==='alerts'){loadAlerts(true);loadSilences()}
   if(view==='events'){loadEvents(true)}
   if(view==='sla'){loadSLA()}
-  if(view==='maintenance'){loadMaintenance()}
   if(view==='diagnostics'){loadDiag(true)}
   if(view==='settings'){renderSettings();switchPanel(S.panel||'overview',true)}
 }
@@ -925,47 +924,53 @@ function loadSLA(inAnalytics){
     $('slaStats').innerHTML=html;
     var a=$('analyticsSla');if(a){a.style.display='';a.innerHTML=html}
     var ns=(h24.nodes||[]).slice().sort(function(x,y){return x.sla-y.sla});
+    // 每个节点行后跟一条隐藏的方格图行：点击节点展开
     $('slaBody').innerHTML=ns.length?ns.map(function(n){
       var v=one(n.sla),c=v>=99?'var(--success)':v>=95?'var(--warning)':'var(--danger)';
-      return '<tr><td class="name">'+esc(n.name||n.agent_id)+'</td><td class="mono" style="color:'+c+';font-weight:700">'+v+'%</td><td class="mono">'+one((h168.nodes||[]).filter(function(x){return x.agent_id===n.agent_id})[0]?.sla||0)+'%</td><td class="mono">'+one((h720.nodes||[]).filter(function(x){return x.agent_id===n.agent_id})[0]?.sla||0)+'%</td><td class="mono">'+(n.samples||0)+'</td></tr>';
+      var id=esc(n.agent_id);
+      return '<tr class="sla-node-row" data-agent="'+id+'" title="点击查看在线状态明细" onclick="slaToggle(\''+escJs(n.agent_id)+'\')">'+
+        '<td class="name">'+esc(n.name||n.agent_id)+'<span class="sla-caret" id="slaCaret-'+id+'">▸</span></td>'+
+        '<td class="mono" style="color:'+c+';font-weight:700">'+v+'%</td><td class="mono">'+one((h168.nodes||[]).filter(function(x){return x.agent_id===n.agent_id})[0]?.sla||0)+'%</td><td class="mono">'+one((h720.nodes||[]).filter(function(x){return x.agent_id===n.agent_id})[0]?.sla||0)+'%</td><td class="mono">'+(n.samples||0)+'</td></tr>'+
+        '<tr class="sla-grid-tr" id="slaGrid-'+id+'" style="display:none"><td colspan="5"><div class="sla-grid-wrap">'+
+          '<div class="sla-grid-head"><div class="seg sla-seg">'+
+            '<button data-h="24" class="on" onclick="event.stopPropagation();slaGridHours(\''+escJs(n.agent_id)+'\',24)">24 小时</button>'+
+            '<button data-h="168" onclick="event.stopPropagation();slaGridHours(\''+escJs(n.agent_id)+'\',168)">7 天</button>'+
+            '<button data-h="720" onclick="event.stopPropagation();slaGridHours(\''+escJs(n.agent_id)+'\',720)">30 天</button>'+
+          '</div><span style="flex:1"></span><span class="sla-legend" id="slaLegend-'+id+'"></span></div>'+
+          '<div class="sla-grid" id="slaGridBody-'+id+'"></div>'+
+        '</div></td></tr>';
     }).join(''):'<tr><td colspan="5" class="empty">暂无采样数据（每分钟采样一次，运行一段时间后可见）</td></tr>';
   }).catch(function(){});
 }
-
-/* ---------- 维护窗口 ---------- */
-function loadMaintenance(){
-  fetch('/api/settings/maintenance').then(function(r){return r.json()}).then(function(d){
-    var ws=d.items||[];
-    var badge=$('navMaintCount');if(badge){badge.style.display=d.active_count?'':'none';badge.textContent=d.active_count}
-    $('maintBody').innerHTML=ws.length?ws.map(function(w){
-      var scope=w.agent_id?(S.nodes[w.agent_id]?esc(S.nodes[w.agent_id].name):esc(w.agent_id)):'全部节点';
-      var period=w.kind==='once'?((w.start_at||'').replace('T',' ').slice(0,16)+' → '+(w.end_at||'').replace('T',' ').slice(0,16)):(w.kind==='daily'?'每天 '+w.time_start+'-'+w.time_end:'每周 ['+w.weekdays+'] '+w.time_start+'-'+w.time_end);
-      return '<tr><td class="name">'+esc(w.name)+'</td><td>'+scope+'</td><td><span class="badge neutral">'+({once:'一次性',daily:'每日',weekly:'每周'}[w.kind]||w.kind)+'</span></td><td class="mono">'+esc(period)+'</td><td>'+esc(w.reason||'—')+'</td><td>'+(w.active?'<span class="badge ok"><i></i>生效中</span>':w.enabled?'<span class="badge warn"><i></i>待生效</span>':'<span class="badge neutral">已停用</span>')+'</td>'+
-        '<td><div style="display:flex;gap:5px"><button class="btn btn-xs" onclick="toggleMaint('+w.id+','+(!w.enabled)+')">'+(w.enabled?'停用':'启用')+'</button><button class="btn btn-xs btn-danger" onclick="delMaint('+w.id+')">删除</button></div></td></tr>';
-    }).join(''):'<tr><td colspan="7" class="empty"><div class="ic">📅</div><div class="t">暂无维护窗口</div><div class="s">计划内维护前创建窗口，避免告警刷屏</div></td></tr>';
-  }).catch(function(){});
+/* 点击节点行：展开 / 收起在线状态方格图（首次展开才加载数据） */
+function slaToggle(id){
+  var tr=$('slaGrid-'+id);if(!tr)return;
+  var open=tr.style.display!=='none';
+  tr.style.display=open?'none':'';
+  var caret=$('slaCaret-'+id);if(caret)caret.textContent=open?'▸':'▾';
+  if(!open&&!tr.dataset.loaded){tr.dataset.loaded='1';loadSlaGrid(id)}
 }
-function toggleMaint(id,on){postJSON('/api/settings/maintenance/toggle',{id:id,enabled:on}).then(check).then(function(){toast('已'+(on?'启用':'停用'),'ok');loadMaintenance()}).catch(function(){})}
-function delMaint(id){askConfirm('删除维护窗口','删除后该窗口不再抑制告警。',function(){postJSON('/api/settings/maintenance/delete',{id:id}).then(check).then(function(){toast('已删除','ok');loadMaintenance()}).catch(function(){})})}
-function openMaintDialog(){
-  var opts='<option value="">全部节点</option>'+Object.keys(S.nodes).map(function(id){return '<option value="'+esc(id)+'">'+esc(S.nodes[id].name||id)+'</option>'}).join('');
-  var wd='';for(var i=0;i<7;i++){wd+='<label style="display:inline-flex;align-items:center;gap:4px;margin-right:9px;font-size:11.5px"><input type="checkbox" class="maint-wd" value="'+i+'" style="width:auto;height:auto">'+['日','一','二','三','四','五','六'][i]+'</label>'}
-  var body='<div class="field"><label>窗口名称</label><input class="input" id="mName" placeholder="例如 每周日凌晨维护"></div>'+
-    '<div class="field"><label>适用节点</label><select class="input" id="mAgent">'+opts+'</select></div>'+
-    '<div class="field"><label>类型</label><select class="input" id="mKind" onchange="maintKindChange()"><option value="weekly">每周</option><option value="daily">每日</option><option value="once">一次性</option></select></div>'+
-    '<div id="mOnce" style="display:none"><div class="field"><label>开始时间</label><input class="input" type="datetime-local" id="mStart"></div><div class="field"><label>结束时间</label><input class="input" type="datetime-local" id="mEnd"></div></div>'+
-    '<div id="mWeekly"><div class="field"><label>选择星期</label><div>'+wd+'</div></div><div class="toolbar" style="margin:0"><input class="input" id="mTimeStart" value="02:00" placeholder="开始 HH:MM"><input class="input" id="mTimeEnd" value="04:00" placeholder="结束 HH:MM"></div></div>'+
-    '<div class="field" style="margin-top:14px"><label>原因（可选）</label><input class="input" id="mReason" placeholder="例如 系统升级"></div>';
-  askConfirm('新建维护窗口',body,function(){
-    var kind=$('mKind').value,days=$$('.maint-wd').filter(function(c){return c.checked}).map(function(c){return c.value}).join(',');
-    var req={name:$('mName').value.trim(),agent_id:$('mAgent').value,kind:kind,reason:$('mReason').value.trim(),enabled:true,
-      weekdays:days,time_start:$('mTimeStart').value,time_end:$('mTimeEnd').value};
-    if(kind==='once'){if(!$('mStart').value||!$('mEnd').value){toast('请填写起止时间','warn');return false}req.start_at=new Date($('mStart').value).toISOString();req.end_at=new Date($('mEnd').value).toISOString()}
-    else if(kind==='weekly'&&!days){toast('请至少选择一天','warn');return false}
-    postJSON('/api/settings/maintenance',req).then(check).then(function(){toast('窗口已创建','ok');loadMaintenance()}).catch(function(e){toast(e.message,'err')});
-  },true,'创建');
+/* 切换方格图时间范围：24h / 7d / 30d */
+function slaGridHours(id,h){
+  var tr=$('slaGrid-'+id);if(!tr)return;
+  $$('#slaGrid-'+esc(id)+' .sla-seg button').forEach(function(b){b.classList.toggle('on',+b.getAttribute('data-h')===h)});
+  loadSlaGrid(id,h);
 }
-function maintKindChange(){var k=$('mKind').value;$('mOnce').style.display=k==='once'?'':'none';$('mWeekly').style.display=k==='once'?'none':''}
+function loadSlaGrid(id,h){
+  var tr=$('slaGrid-'+id);if(!tr)return;
+  if(!h)h=+tr.dataset.hours||24;
+  tr.dataset.hours=h;
+  var box=$('slaGridBody-'+id),legend=$('slaLegend-'+id);
+  if(box)box.innerHTML='<span class="card-sub">加载中…</span>';
+  fetch('/api/sla/uptime?agent_id='+encodeURIComponent(id)+'&hours='+h).then(function(r){return r.json()}).then(function(d){
+    if(legend)legend.textContent='每格 '+(d.bucket_minutes||0)+' 分钟 · 🟩 正常 🟥 异常 ⬜ 无数据';
+    if(box)box.innerHTML=(d.buckets||[]).map(function(b){
+      var cls=b.state==='up'?'up-cell':b.state==='down'?'down-cell':'nodata-cell';
+      var tip=b.time+' 起 '+(d.bucket_minutes||0)+' 分钟'+(b.state==='nodata'?' · 无采样数据':' · 可用率 '+b.ratio+'%（'+b.online+'/'+b.total+' 采样）');
+      return '<span class="'+cls+'" title="'+esc(tip)+'"></span>';
+    }).join('')||'<span class="card-sub">暂无采样数据</span>';
+  }).catch(function(){if(box)box.innerHTML='<span class="card-sub">加载失败</span>'});
+}
 
 /* ---------- 命令面板 ---------- */
 function openCmd(){

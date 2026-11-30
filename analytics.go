@@ -140,6 +140,80 @@ func registerAnalyticsRoutes(api *gin.RouterGroup) {
 		}
 		c.JSON(200, res)
 	})
+
+	// SLA 在线状态方格图：把最近 hours 小时切成 90 桶，
+	// 每桶统计在线采样占比——全部在线=up（绿），有离线=down（红），无采样=nodata（灰）。
+	// 供前端点击节点行后展开展示，像 UptimeRobot 的 uptime 条。
+	api.GET("/sla/uptime", func(c *gin.Context) {
+		id := c.Query("agent_id")
+		if id == "" {
+			c.String(400, "agent_id required")
+			return
+		}
+		hours := 24
+		if v := c.Query("hours"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && (n == 24 || n == 168 || n == 720) {
+				hours = n
+			}
+		}
+		const buckets = 90
+		bucketSec := int64(hours*3600) / buckets // 24h→16min / 7d→112min / 30d→8h
+		now := time.Now()
+		start := now.Add(-time.Duration(hours) * time.Hour)
+		var rows []NodeStatusSample
+		db.Where("agent_id = ? AND created_at >= ?", id, start).Limit(200000).Find(&rows)
+
+		startUnix := start.Unix()
+		type gridBucket struct{ online, total int }
+		acc := make(map[int]*gridBucket, buckets)
+		for _, r := range rows {
+			idx := int(r.CreatedAt.Unix()-startUnix) / int(bucketSec)
+			if idx < 0 {
+				idx = 0
+			}
+			if idx >= buckets {
+				idx = buckets - 1
+			}
+			b := acc[idx]
+			if b == nil {
+				b = &gridBucket{}
+				acc[idx] = b
+			}
+			b.total++
+			if r.Online {
+				b.online++
+			}
+		}
+		out := make([]gin.H, 0, buckets)
+		for i := 0; i < buckets; i++ {
+			ts := startUnix + int64(i)*bucketSec
+			b := acc[i]
+			var onlineN, totalN int
+			if b != nil {
+				onlineN, totalN = b.online, b.total
+			}
+			state, ratio := "nodata", 0.0
+			if totalN > 0 {
+				ratio = float64(onlineN) * 100 / float64(totalN)
+				if ratio >= 99.999 {
+					state = "up"
+				} else {
+					state = "down"
+				}
+			}
+			out = append(out, gin.H{
+				"ts": ts, "time": time.Unix(ts, 0).Format("01-02 15:04"),
+				"online": onlineN, "total": totalN,
+				"ratio": round1(ratio), "state": state,
+			})
+		}
+		c.JSON(200, gin.H{
+			"agent_id":       id,
+			"hours":          hours,
+			"bucket_minutes": bucketSec / 60,
+			"buckets":        out,
+		})
+	})
 }
 
 // slaOf 计算单节点在最近 hours 小时的可用率

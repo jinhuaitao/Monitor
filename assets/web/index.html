@@ -63,11 +63,6 @@
         <span class="side-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 6L9 17l-5-5"/></svg></span>
         <span class="side-label">可用性 SLA</span>
       </button>
-      <button class="side-link" data-view="maintenance">
-        <span class="side-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg></span>
-        <span class="side-label">维护窗口</span>
-        <span class="side-badge" id="navMaintCount" style="display:none" title="当前生效中的维护窗口数">0</span>
-      </button>
       <button class="side-link" data-view="diagnostics">
         <span class="side-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg></span>
         <span class="side-label">健康诊断</span>
@@ -255,13 +250,6 @@
         <div class="page-head"><div><h1 class="page-title">可用性 SLA</h1><p class="page-desc">基于逐分钟在线状态采样的可用率统计</p></div><div class="page-actions"><button class="btn btn-sm" id="slaRefresh">🔄 刷新</button></div></div>
         <div class="stat-row" id="slaStats"></div>
         <div class="card"><div class="card-head"><h3 class="card-title">📊 各节点可用率</h3></div><div class="card-body" style="padding:0"><div class="table-wrap" style="border:none;border-radius:0"><table class="data"><thead><tr><th>节点</th><th>24 小时</th><th>7 天</th><th>30 天</th><th>采样点</th></tr></thead><tbody id="slaBody"></tbody></table></div></div></div>
-      </section>
-
-      <!-- ========== 维护窗口 ========== -->
-      <section class="view" id="view-maintenance">
-        <div class="page-head"><div><h1 class="page-title">维护窗口</h1><p class="page-desc">计划内维护自动抑制告警，结束后自动恢复</p></div><div class="page-actions"><button class="btn btn-primary btn-sm" onclick="openMaintDialog()">＋ 新建窗口</button></div></div>
-        <div class="hint-box">在窗口内，节点的告警检测会被跳过（历史记录与实时数据仍正常）。支持一次性、每日、每周三种周期，时段可跨午夜。</div>
-        <div class="card"><div class="card-body" style="padding:0"><div class="table-wrap" style="border:none;border-radius:0"><table class="data"><thead><tr><th>名称</th><th>范围</th><th>类型</th><th>时段</th><th>原因</th><th>状态</th><th>操作</th></tr></thead><tbody id="maintBody"></tbody></table></div></div></div>
       </section>
 
       <!-- ========== 告警中心 ========== -->

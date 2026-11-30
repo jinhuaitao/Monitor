@@ -386,3 +386,18 @@ textarea.input{height:auto;padding:9px 11px;resize:vertical}
   .page-title{font-size:17px}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* SLA 在线状态方格图：点击节点行展开，绿=正常 红=异常 灰=无数据 */
+tr.sla-node-row{cursor:pointer}
+tr.sla-node-row:hover td{background:var(--surface-2)}
+.sla-caret{margin-left:6px;color:var(--text-3);font-size:10px;display:inline-block;transition:transform .15s}
+tr.sla-grid-tr>td{padding:0;background:var(--surface-2)}
+.sla-grid-wrap{padding:12px 16px;border-top:1px solid var(--border);background:var(--surface-2)}
+.sla-grid-head{display:flex;align-items:center;gap:10px;margin-bottom:9px;flex-wrap:wrap}
+.sla-legend{font-size:11px;color:var(--text-3)}
+.sla-grid{display:flex;flex-wrap:wrap;gap:3px}
+.up-cell,.down-cell,.nodata-cell{width:13px;height:22px;border-radius:3px;cursor:help;flex:0 0 auto}
+.up-cell{background:var(--success)}
+.down-cell{background:var(--danger)}
+.nodata-cell{background:var(--surface-3)}
+.sla-seg button{font-size:11px;padding:3px 10px}
