@@ -401,3 +401,6 @@ tr.sla-grid-tr>td{padding:0;background:var(--surface-2)}
 .down-cell{background:var(--danger)}
 .nodata-cell{background:var(--surface-3)}
 .sla-seg button{font-size:11px;padding:3px 10px}
+
+/* 卡片底部操作栏（数据管理等设置卡片） */
+.card-foot{display:flex;align-items:center;gap:10px;padding:11px 16px;border-top:1px solid var(--border);background:var(--surface-2);border-radius:0 0 var(--r) var(--r)}

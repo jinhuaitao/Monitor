@@ -1572,30 +1572,108 @@ function createNode(){
 
 /* ---------- 数据管理面板 ---------- */
 function dataPanelHTML(){return ''+
+'<div class="section-title">存储概览 <button class="btn btn-xs" onclick="loadDataStats(true)">🔄 刷新</button></div>'+
 '<div class="stat-row" id="dataStats"></div>'+
-'<div class="section-title">保留策略 <button class="btn btn-xs btn-primary" onclick="saveRetention()">保存</button></div>'+
+'<div class="field-hint" id="dataRangeHint" style="margin-top:8px"></div>'+
+'<div class="section-title" style="margin-top:18px">🗓️ 自动清理策略 <span class="card-sub">后台每小时执行，保留期内的数据不会被删除</span></div>'+
 '<div class="card"><div class="card-body">'+
-'<div class="field-row"><div class="field-row-main">监控历史保留<small>CPU / 内存 / 磁盘 / 延迟采样点</small></div><div class="field-row-ctl"><input class="input" id="keepH" type="number" min="1"><span class="field-unit">小时</span></div></div>'+
-'<div class="field-row"><div class="field-row-main">操作日志保留</div><div class="field-row-ctl"><input class="input" id="keepA" type="number" min="1"><span class="field-unit">天</span></div></div>'+
-'<div class="field-row"><div class="field-row-main">告警历史保留</div><div class="field-row-ctl"><input class="input" id="keepAl" type="number" min="1"><span class="field-unit">天</span></div></div>'+
-'<div class="field-row"><div class="field-row-main">SLA 采样保留<small>在线状态采样，最少 30 天（30 天可用率所需）</small></div><div class="field-row-ctl"><input class="input" id="keepS" type="number" min="30"><span class="field-unit">天</span></div></div>'+
-'</div></div>'+
-'<div class="section-title" style="margin-top:16px">导出与备份</div>'+
-'<div class="toolbar"><button class="btn btn-sm" onclick="exportD(\'history\',\'csv\')">监控历史 CSV</button><button class="btn btn-sm" onclick="exportD(\'history\',\'json\')">监控历史 JSON</button><button class="btn btn-sm" onclick="exportD(\'audit\',\'csv\')">操作日志 CSV</button><button class="btn btn-sm" onclick="exportD(\'alert\',\'csv\')">告警历史 CSV</button><button class="btn btn-sm btn-primary" onclick="backupDB()">⬇ 数据库备份</button></div>'+
-'<div class="field-hint" id="backupMsg" style="display:none"></div>'+
-'<div class="section-title" style="margin-top:16px;color:var(--danger)">危险操作</div>'+
-'<div class="toolbar"><button class="btn btn-sm" onclick="cleanup(\'expired\')">按策略清理历史</button><button class="btn btn-sm" onclick="cleanup(\'alerts\')">清空告警历史</button><button class="btn btn-sm btn-danger" onclick="cleanup(\'all\')">清空全部监控历史</button></div>';
+'<div class="field-row"><div class="field-row-main">监控历史保留<small>CPU / 内存 / 磁盘 / 网络 / 延迟采样点（1 ~ 8760 小时）</small></div><div class="field-row-ctl"><input class="input" id="keepH" type="number" min="1" max="8760" oninput="dataDirty()"><span class="field-unit">小时</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">操作日志保留<small>谁、什么时候、改了什么（1 ~ 3650 天）</small></div><div class="field-row-ctl"><input class="input" id="keepA" type="number" min="1" max="3650" oninput="dataDirty()"><span class="field-unit">天</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">告警历史保留<small>告警触发 / 恢复记录（1 ~ 3650 天）</small></div><div class="field-row-ctl"><input class="input" id="keepAl" type="number" min="1" max="3650" oninput="dataDirty()"><span class="field-unit">天</span></div></div>'+
+'<div class="field-row"><div class="field-row-main">SLA 采样保留<small>在线状态采样，至少 30 天（30 天可用率所需）</small></div><div class="field-row-ctl"><input class="input" id="keepS" type="number" min="30" max="3650" oninput="dataDirty()"><span class="field-unit">天</span></div></div>'+
+'</div><div class="card-foot"><span class="card-sub" id="retentionHint">—</span><span style="flex:1"></span>'+
+'<button class="btn btn-sm" onclick="loadDataStats()">撤销修改</button><button class="btn btn-sm" id="retentionSave" onclick="saveRetention()">保存策略</button></div></div>'+
+'<div class="section-title" style="margin-top:18px">📤 导出数据 <span class="card-sub">CSV 可直接用 Excel 打开；JSON 便于程序处理</span></div>'+
+'<div class="card"><div class="card-body" style="padding:6px 14px" id="exportRows"></div></div>'+
+'<div class="section-title" style="margin-top:18px">💾 数据库备份 <span class="card-sub">在线快照 + 回读校验，备份过程不影响服务</span></div>'+
+'<div class="card"><div class="card-body"><div class="field-row"><div class="field-row-main">完整数据库备份<small id="backupHint">包含节点、监控历史、告警与操作日志；校验通过后才提供下载</small></div><div class="field-row-ctl"><button class="btn btn-sm btn-primary" id="backupBtn" onclick="backupDB()">⬇ 生成备份</button></div></div></div></div>'+
+'<div class="section-title" style="margin-top:18px;color:var(--danger)">⚠️ 手动清理 <span class="card-sub" style="color:var(--danger)">立即生效、不可撤销；建议先备份</span></div>'+
+'<div class="card"><div class="card-body" style="padding:6px 14px" id="cleanupRows"></div></div>';
 }
-function loadDataStats(){
+/* 下载接口统一走 fetch：能拿到真实文件名、能识别 500 错误，不再盲目跳转 */
+function downloadFile(url,fallbackName,onDone,onFail){
+  fetch(url).then(function(r){
+    if(!r.ok)return r.text().then(function(t){throw new Error(t||'下载失败')});
+    var m=(r.headers.get('Content-Disposition')||'').match(/filename="?([^";]+)"?/i);
+    return r.blob().then(function(b){
+      var u=URL.createObjectURL(b),a=document.createElement('a');
+      a.href=u;a.download=m?m[1]:fallbackName;document.body.appendChild(a);a.click();a.remove();
+      setTimeout(function(){URL.revokeObjectURL(u)},60000);
+      if(onDone)onDone(b.size);
+    });
+  }).catch(function(e){toast(e.message||'下载失败','err');if(onFail)onFail(e)});
+}
+function dataDirty(){
+  var b=$('retentionSave'),h=$('retentionHint');if(!b||!S.dataRetention)return;
+  var d=S.dataRetention;
+  var changed=+($('keepH').value)!==d.history_keep||+($('keepA').value)!==d.audit_keep_days||
+    +($('keepAl').value)!==d.alert_keep_days||+($('keepS').value)!==d.status_keep_days;
+  b.classList.toggle('btn-primary',changed);
+  b.textContent=changed?'保存策略 *':'保存策略';
+  if(h)h.textContent=changed?'有未保存的修改':'所有策略已是最新';
+}
+function loadDataStats(showToast){
   fetch('/api/settings/data/stats').then(function(r){return r.json()}).then(function(d){
-    $('dataStats').innerHTML=[['数据库体积',fmtBytes(d.db_size),'var(--brand)',esc(d.db_path||'')],['监控历史',(d.history_rows||0).toLocaleString(),'var(--info)',d.oldest?('最早 '+d.oldest):'暂无数据'],['操作日志',(d.audit_rows||0).toLocaleString(),'var(--purple)','保留 '+(d.audit_keep_days||90)+' 天'],['告警历史',(d.alert_rows||0).toLocaleString(),'var(--danger)','保留 '+(d.alert_keep_days||30)+' 天'],['SLA 采样',(d.status_rows||0).toLocaleString(),'var(--success)','保留 '+(d.status_keep_days||90)+' 天']].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div><div class="s">'+x[3]+'</div></div>'}).join('');
-    $('keepH').value=d.history_keep||24;$('keepA').value=d.audit_keep_days||90;$('keepAl').value=d.alert_keep_days||30;$('keepS').value=d.status_keep_days||90;
-  }).catch(function(){});
+    S.dataStats=d;
+    $('dataStats').innerHTML=[
+      ['数据库体积',fmtBytes(d.db_size),'var(--brand)',esc(d.db_path||'')],
+      ['监控历史',(d.history_rows||0).toLocaleString(),'var(--info)',d.oldest?('最早 '+d.oldest.slice(0,10)):'暂无数据'],
+      ['操作日志',(d.audit_rows||0).toLocaleString(),'var(--purple)','自动保留 '+(d.audit_keep_days||90)+' 天'],
+      ['告警历史',(d.alert_rows||0).toLocaleString(),'var(--danger)','自动保留 '+(d.alert_keep_days||30)+' 天'],
+      ['SLA 采样',(d.status_rows||0).toLocaleString(),'var(--success)','自动保留 '+(d.status_keep_days||90)+' 天']
+    ].map(function(x){return '<div class="stat"><div class="k">'+x[0]+'</div><div class="v" style="color:'+x[2]+'">'+x[1]+'</div><div class="s">'+x[3]+'</div></div>'}).join('');
+    var types=(d.by_type||[]).map(function(x){return x.type+' '+(+x.count).toLocaleString()}).join(' · ');
+    $('dataRangeHint').textContent='监控历史范围：'+(d.oldest||'—')+' → '+(d.newest||'—')+(types?'　|　采样类型：'+types:'');
+    S.dataRetention={history_keep:d.history_keep||24,audit_keep_days:d.audit_keep_days||90,alert_keep_days:d.alert_keep_days||30,status_keep_days:d.status_keep_days||90};
+    $('keepH').value=S.dataRetention.history_keep;$('keepA').value=S.dataRetention.audit_keep_days;
+    $('keepAl').value=S.dataRetention.alert_keep_days;$('keepS').value=S.dataRetention.status_keep_days;
+    dataDirty();
+    // 导出区：每个数据集都有 CSV / JSON 两种格式，并显示当前条数
+    $('exportRows').innerHTML=[['history','监控历史','CPU / 内存 / 磁盘 / 网络 / 延迟'],['audit','操作日志','审计追溯记录（带筛选的导出在「操作日志」页）'],['alert','告警历史','告警触发与恢复']].map(function(x){
+      var key=x[0]==='history'?'history_rows':x[0]==='audit'?'audit_rows':'alert_rows';
+      return '<div class="field-row"><div class="field-row-main">'+x[1]+'<small>'+((d[key]||0).toLocaleString())+' 条 · '+x[2]+'</small></div><div class="field-row-ctl"><button class="btn btn-xs" onclick="exportD(\''+x[0]+'\',\'csv\')">CSV</button><button class="btn btn-xs" onclick="exportD(\''+x[0]+'\',\'json\')">JSON</button></div></div>';
+    }).join('');
+    // 手动清理区：显示预计删除条数（与后端清理条件同口径）
+    var pv=d.cleanup_preview||{};
+    var rows=[
+      ['expired','按策略清理监控历史','删除超过保留期（'+(d.history_keep||24)+' 小时）的采样点','expired',''],
+      ['alerts','清空告警历史','只删告警记录，不影响监控历史与操作日志','alerts',''],
+      ['all','清空全部监控历史','删除全部历史采样点，不可撤销','all','btn-danger']
+    ];
+    $('cleanupRows').innerHTML=rows.map(function(r){
+      return '<div class="field-row"><div class="field-row-main">'+r[1]+'<small>'+r[2]+' · 预计删除 <b>'+((pv[r[3]]||0).toLocaleString())+'</b> 条</small></div><div class="field-row-ctl"><button class="btn btn-xs '+r[4]+'" onclick="cleanup(\''+r[0]+'\')">执行清理</button></div></div>';
+    }).join('');
+    if(showToast)toast('数据概览已刷新','ok');
+  }).catch(function(e){if(showToast)toast(e.message||'刷新失败','err')});
 }
-function saveRetention(){post('/api/settings/data/retention',{history_hours:$('keepH').value,audit_days:$('keepA').value,alert_days:$('keepAl').value,status_days:$('keepS').value}).then(check).then(function(){toast('策略已保存','ok')}).catch(function(e){toast(e.message,'err')})}
-function exportD(t,f){window.location.href='/api/settings/data/export?type='+t+'&format='+f;toast('导出已开始','ok')}
-function backupDB(){var m=$('backupMsg');m.style.display='block';m.textContent='正在生成备份并校验…';var f=document.createElement('iframe');f.style.display='none';f.src='/api/settings/data/backup';document.body.appendChild(f);setTimeout(function(){document.body.removeChild(f)},120000);setTimeout(function(){m.textContent='备份文件已开始下载。若未弹出请检查浏览器拦截。'},1500)}
-function cleanup(mode){var n={expired:'按策略清理监控历史',all:'清空全部监控历史',alerts:'清空告警历史'}[mode];askConfirm(n,'确认执行「'+n+'」？此操作不可撤销，建议先备份。',function(){post('/api/settings/data/cleanup',{mode:mode}).then(checkOK).then(function(r){toast('已删除 '+r.deleted+' 条','ok');loadDataStats()}).catch(function(e){toast(e.message||'清理失败','err')})})}
+function saveRetention(){
+  var vals={history_hours:+$('keepH').value,audit_days:+$('keepA').value,alert_days:+$('keepAl').value,status_days:+$('keepS').value};
+  if(!(vals.history_hours>=1&&vals.history_hours<=8760&&vals.audit_days>=1&&vals.audit_days<=3650&&vals.alert_days>=1&&vals.alert_days<=3650&&vals.status_days>=30&&vals.status_days<=3650)){
+    toast('请按提示范围填写保留时长','warn');return
+  }
+  post('/api/settings/data/retention',vals).then(checkOK).then(function(){toast('保留策略已保存','ok');loadDataStats()}).catch(function(e){toast(e.message||'保存失败','err')});
+}
+function exportD(t,f){downloadFile('/api/settings/data/export?type='+t+'&format='+f,('monitor-'+t+'.'+f))}
+function backupDB(){
+  var b=$('backupBtn'),hint=$('backupHint');if(b)b.disabled=true;
+  if(hint)hint.textContent='正在生成在线快照并回读校验，请稍候…';
+  downloadFile('/api/settings/data/backup','monitor-backup.db',function(size){
+    if(b)b.disabled=false;
+    if(hint)hint.textContent='✅ 备份已生成并通过完整性校验（'+fmtBytes(size)+'）。请妥善保存下载的文件。';
+    toast('备份已生成','ok');loadDataStats();
+  },function(e){
+    if(b)b.disabled=false;
+    if(hint)hint.textContent='❌ 备份失败：'+(e.message||'未知错误');
+  });
+}
+function cleanup(mode){
+  var pv=(S.dataStats||{}).cleanup_preview||{};
+  var n={expired:'按策略清理监控历史',all:'清空全部监控历史',alerts:'清空告警历史'}[mode];
+  var cnt=(pv[mode]||0).toLocaleString();
+  askConfirm(n,'确认执行「'+n+'」？预计删除 <b>'+cnt+'</b> 条记录，实际数量以执行结果为准。<br>此操作不可撤销，建议先备份数据库。',function(){
+    post('/api/settings/data/cleanup',{mode:mode}).then(checkOK).then(function(r){toast('已删除 '+r.deleted+' 条','ok');loadDataStats()}).catch(function(e){toast(e.message||'清理失败','err')});
+  },true);
+}
 
 /* ---------- 外观设置面板 ---------- */
 /* 强调色色板：明/暗两套派生变量（与 app.css Design Tokens 同源） */

@@ -805,13 +805,26 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 		statusDays := globalConfig.StatusKeepDays
 		globalConfig.RUnlock()
 
+		// 手动清理预览：与 cleanupExpiredHistory / cleanupExpiredAlerts 同口径，
+		// 让危险操作在确认前就能看到「预计删除多少条」。
+		historyCutoff := time.Now().Add(-time.Duration(keepHours) * time.Hour)
+		alertCutoff := time.Now().AddDate(0, 0, -alertDays)
+		var expiredHistory, expiredAlerts int64
+		db.Model(&MonitorHistory{}).Where("created_at < ?", historyCutoff).Count(&expiredHistory)
+		db.Model(&AlertEvent{}).Where("created_at < ?", alertCutoff).Count(&expiredAlerts)
+
 		res := gin.H{
-			"db_path":          databasePath(),
-			"db_size":          databaseSize(),
-			"history_rows":     historyRows,
-			"audit_rows":       auditRows,
-			"alert_rows":       alertRows,
-			"by_type":          byType,
+			"db_path":      databasePath(),
+			"db_size":      databaseSize(),
+			"history_rows": historyRows,
+			"audit_rows":   auditRows,
+			"alert_rows":   alertRows,
+			"by_type":      byType,
+			"cleanup_preview": gin.H{
+				"expired": expiredHistory,
+				"alerts":  expiredAlerts,
+				"all":     historyRows,
+			},
 			"history_keep":     keepHours,
 			"audit_keep_days":  auditDays,
 			"alert_keep_days":  alertDays,
