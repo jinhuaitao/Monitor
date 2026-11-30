@@ -1580,7 +1580,7 @@ function unlockAll(){askConfirm('解除全部锁定','清空全部登录失败�
 
 /* ---------- 操作日志面板 ---------- */
 function auditPanelHTML(){return ''+
-'<div class="toolbar"><input class="input" id="auditQ" style="flex:1;min-width:160px" placeholder="搜索操作者 / 对象 / 详情 / IP…" onkeydown="if(event.key===\'Enter\')loadAudit(1)"><select class="select select-sm" id="auditAction"><option value="all">全部动作</option></select><button class="btn btn-sm btn-primary" onclick="loadAudit(1)">查询</button><button class="btn btn-sm" onclick="clearAudit()">清理</button></div>'+
+'<div class="toolbar"><input class="input" id="auditQ" style="flex:1;min-width:160px" placeholder="搜索操作者 / 对象 / 详情 / IP…" onkeydown="if(event.key===\'Enter\')loadAudit(1)"><select class="select select-sm" id="auditAction"><option value="all">全部动作</option></select><button class="btn btn-sm btn-primary" onclick="loadAudit(1)">查询</button><button class="btn btn-sm" onclick="clearAudit()">清理旧记录</button><button class="btn btn-sm btn-danger" onclick="clearAuditAll()">全部清空</button></div>'+
 '<div class="table-wrap"><table class="data"><thead><tr><th>时间</th><th>操作者</th><th>来源 IP</th><th>动作</th><th>详情</th></tr></thead><tbody id="auditBody"></tbody></table></div>'+
 '<div class="toolbar" style="margin-top:12px"><span class="card-sub" id="auditInfo">—</span><span style="flex:1"></span><button class="btn btn-xs" id="auditPrev">上一页</button><button class="btn btn-xs" id="auditNext">下一页</button></div>';
 }
@@ -1601,7 +1601,15 @@ function loadAudit(page){
   }).catch(function(){});
 }
 function auditName(a){var m={login:'登录',login_blocked:'登录限流',logout:'退出',setup:'初始化',password_change:'修改密码',username_change:'修改用户名',node_create:'新建节点',node_update:'更新节点',node_delete:'删除节点',node_batch:'批量操作',node_meta:'节点标记',token_change:'修改 Token',update_source:'修改更新源',agent_push:'下发更新',data_cleanup:'清理数据',db_backup:'备份数据库',audit_clear:'清理日志'};return m[a]||a||'—'}
-function clearAudit(){askConfirm('清理操作日志','删除 90 天前的操作日志？',function(){post('/api/settings/audit/clear',{days:90}).then(check).then(function(r){toast('已清理 '+r.deleted+' 条','ok');loadAudit(1)}).catch(function(){})})}
+function clearAudit(){askConfirm('清理旧记录','删除保留期限（默认 90 天）之前的操作日志，近期记录保留。',function(){post('/api/settings/audit/clear',{days:90}).then(check).then(function(r){toast('已清理 '+r.deleted+' 条旧记录','ok');loadAudit(1)}).catch(function(){})})}
+function clearAuditAll(){
+  askConfirm('全部清空操作日志','将删除<b>全部</b>操作记录，包括登录、修改、删除等所有审计追溯信息，此操作不可恢复。',function(){
+    post('/api/settings/audit/clear',{all:1}).then(check).then(function(r){
+      toast('已清空全部 '+r.deleted+' 条操作记录','ok');loadAudit(1);
+      loadSystemInfo();
+    }).catch(function(e){toast(e.message||'清空失败','err')});
+  });
+}
 
 /* ---------- 批量操作 ---------- */
 function updateBulkSelection(){
