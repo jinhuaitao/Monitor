@@ -104,7 +104,11 @@ function loadStats(){
   return fetch('/api/stats').then(function(r){return r.json()}).then(function(d){
     S.nodes=d||{};var ids=Object.keys(S.nodes);
     $('navNodeCount').textContent=ids.length;
-    if(S.view==='nodes')renderNodes();
+    if(S.view==='nodes'){
+      // 分组树依赖节点数据：loadGroups 必须在节点数据就位后重算，
+      // 否则启动时节点列表还是空的，分组树永远只有「全部节点 0」
+      loadGroups();renderNodes();refreshGroupTree();
+    }
     if(S.view==='dashboard')renderFocus();
     if(S.view==='analytics')renderAnalytics();
     updateDetailIfOpen(ids);
@@ -1194,15 +1198,19 @@ function applyAccent(key){
 /* 外观变量统一应用：透明度 / 圆角 / 壁纸遮罩 / 强调色 */
 function applyAppearanceVars(){
   var root=document.documentElement;
-  var op=typeof AP!=='undefined'&&AP.opacity!==undefined?AP.opacity:(CFG.opacity||1);
-  var rd=typeof AP!=='undefined'&&AP.radius!==undefined?AP.radius:(CFG.radius||12);
-  var vl=typeof AP!=='undefined'&&AP.veil!==undefined?AP.veil:(CFG.veil||0);
+  // AP 在页面加载初期是 null（外观面板打开后才初始化），typeof null 是 'object'，
+  // 旧写法 typeof AP!=='undefined' 恒为真，直接读 AP.opacity 会在 null 上抛错，
+  // 导致 init 中断、后续所有事件绑定（导航/分组树/筛选）全部失效。
+  var ap=(typeof AP!=='undefined'&&AP)?AP:{};
+  var op=ap.opacity!==undefined?ap.opacity:(CFG.opacity||1);
+  var rd=ap.radius!==undefined?ap.radius:(CFG.radius||12);
+  var vl=ap.veil!==undefined?ap.veil:(CFG.veil||0);
   root.style.setProperty('--card-op',op);
   root.style.setProperty('--r-lg',rd+'px');
   root.style.setProperty('--r-xl',(rd+4)+'px');
   if(vl>0){root.style.setProperty('--wallpaper-veil',vl);root.style.setProperty('--wallpaper-veil-dark',Math.min(1,vl+0.06))}
   else{root.style.removeProperty('--wallpaper-veil');root.style.removeProperty('--wallpaper-veil-dark')}
-  applyAccent(typeof AP!=='undefined'?AP.accent:CFG.accent);
+  applyAccent(ap.accent||CFG.accent);
 }
 /* 运行时外观状态（面板实时预览用；保存后写回 CFG） */
 var AP=null;
@@ -1369,10 +1377,12 @@ function runBulk(){
     var b=e.target.closest('.side-link[data-view]');if(!b)return;
     navigate(b.getAttribute('data-view'));
   });
-  // 分组树
+  // 分组树：点击分组在任意视图下都跳转到节点页并应用筛选
   $('sidebarGroups').addEventListener('click',function(e){
     var it=e.target.closest('.side-tree-item');if(!it)return;
-    S.group=it.getAttribute('data-group')||'';refreshGroupTree();loadStats().then(function(){if(S.view==='nodes')renderNodes()});
+    S.group=it.getAttribute('data-group')||'';
+    if(S.view!=='nodes')navigate('nodes');
+    else{refreshGroupTree();loadStats()}
   });
   // 顶栏
   $('menuBtn').onclick=function(){
