@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -676,5 +677,70 @@ func TestInstallCommandEscaping(t *testing.T) {
 	}
 	if _, err := installCommand("http://monitor.example.com", "t", "i"); err == nil {
 		t.Error("公网 HTTP 地址必须被拒绝")
+	}
+}
+
+// P1 回归：必须启用 WAL，读写不再互相阻塞；外键约束同时开启。
+func TestOpenDatabaseWAL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wal.db")
+	d, err := openDatabase(path)
+	if err != nil {
+		t.Fatalf("打开数据库失败: %v", err)
+	}
+	sqlDB, _ := d.DB()
+	defer sqlDB.Close()
+	var mode, fk string
+	if err := d.Raw("PRAGMA journal_mode").Scan(&mode).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(mode, "wal") {
+		t.Errorf("journal_mode = %q, want wal", mode)
+	}
+	if err := d.Raw("PRAGMA foreign_keys").Scan(&fk).Error; err != nil {
+		t.Fatal(err)
+	}
+	if fk != "1" {
+		t.Errorf("foreign_keys = %q, want 1", fk)
+	}
+	if got := sqlDB.Stats().MaxOpenConnections; got != 4 {
+		t.Errorf("MaxOpenConnections = %d, want 4", got)
+	}
+}
+
+// P1 回归：快照必须是深拷贝，脱敏不能写回全局缓存（竞态 + 缓存污染）。
+func TestSnapshotStatusCacheDeepCopy(t *testing.T) {
+	cacheMutex.Lock()
+	old := statusCache
+	statusCache = map[string]SystemStatus{
+		"n1": {
+			AgentID:     "n1",
+			IP:          "1.2.3.4",
+			Interfaces:  []NetworkInterface{{Name: "eth0", MAC: "aa:bb:cc:dd", Addresses: []string{"1.2.3.4"}}},
+			Partitions:  []DiskPartition{{MountPoint: "/", Device: "/dev/sda1"}},
+			PingResults: map[string]int64{"8.8.8.8": 12},
+		},
+	}
+	cacheMutex.Unlock()
+	defer func() {
+		cacheMutex.Lock()
+		statusCache = old
+		cacheMutex.Unlock()
+	}()
+
+	snap := snapshotStatusCache()
+	v := snap["n1"]
+	v.IP = "Hidden"
+	v.Interfaces[0].MAC = ""
+	v.Interfaces[0].Addresses = nil
+	v.Partitions[0].Device = ""
+	v.PingResults["8.8.8.8"] = -1
+
+	cacheMutex.RLock()
+	orig := statusCache["n1"]
+	cacheMutex.RUnlock()
+	if orig.IP != "1.2.3.4" || orig.Interfaces[0].MAC != "aa:bb:cc:dd" ||
+		len(orig.Interfaces[0].Addresses) != 1 || orig.Interfaces[0].Addresses[0] != "1.2.3.4" ||
+		orig.Partitions[0].Device != "/dev/sda1" || orig.PingResults["8.8.8.8"] != 12 {
+		t.Errorf("脱敏污染了全局缓存: %+v", orig)
 	}
 }

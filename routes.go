@@ -105,10 +105,65 @@ func lookupCountryForNode(agentID, ip string) {
 	}()
 }
 
+// snapshotStatusCache 在持锁期间深拷贝全部引用字段。
+// 调用方可以安全地脱敏/改写返回值而不影响全局缓存 —— 这是游客接口
+// 在锁外改写 Interfaces 却不污染管理员视图的关键。
+func snapshotStatusCache() map[string]SystemStatus {
+	cacheMutex.RLock()
+	defer cacheMutex.RUnlock()
+	out := make(map[string]SystemStatus, len(statusCache))
+	for k, v := range statusCache {
+		cp := v
+		if v.Interfaces != nil {
+			cp.Interfaces = make([]NetworkInterface, len(v.Interfaces))
+			copy(cp.Interfaces, v.Interfaces)
+			for i := range cp.Interfaces {
+				if v.Interfaces[i].Addresses != nil {
+					cp.Interfaces[i].Addresses = append([]string(nil), v.Interfaces[i].Addresses...)
+				}
+			}
+		}
+		if v.Partitions != nil {
+			cp.Partitions = make([]DiskPartition, len(v.Partitions))
+			copy(cp.Partitions, v.Partitions)
+		}
+		if v.PingResults != nil {
+			cp.PingResults = make(map[string]int64, len(v.PingResults))
+			for tk, tv := range v.PingResults {
+				cp.PingResults[tk] = tv
+			}
+		}
+		out[k] = cp
+	}
+	return out
+}
+
+// errHeartbeatDenied 是「节点已被拒绝」的内部信号：事务需要回滚但不应记错误日志
+var errHeartbeatDenied = errors.New("node denied")
+
+// openDatabase 统一打开 SQLite：
+// WAL 让心跳写入与面板读取不再互相阻塞；foreign_keys 保证后续声明的外键生效；
+// 连接池限制为 4，避免 SQLite 文件锁模型下过多连接反而放大锁竞争。
+func openDatabase(path string) (*gorm.DB, error) {
+	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	d, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		return nil, err
+	}
+	sqlDB, err := d.DB()
+	if err != nil {
+		return nil, err
+	}
+	sqlDB.SetMaxOpenConns(4)
+	sqlDB.SetMaxIdleConns(4)
+	sqlDB.SetConnMaxLifetime(0)
+	return d, nil
+}
+
 func runServer(port string) {
 	var err error
 	dbPath = "monitor.db"
-	db, err = gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	db, err = openDatabase(dbPath)
 	if err != nil {
 		panic(err)
 	}
@@ -447,72 +502,84 @@ func runServer(port string) {
 					s.IP = c.ClientIP()
 				}
 
+				// 心跳的多条写放进同一事务：进程被杀或中途报错时不会留下
+				// 「节点已建但历史缺失」这类半状态（WAL 只解决读写阻塞，不解决原子性）。
 				var node Node
-				db.Clauses(clause.OnConflict{DoNothing: true}).Create(&Node{AgentID: s.AgentID})
-				db.First(&node, "agent_id = ?", s.AgentID)
-
-				// 首次上报采纳 Agent 报告的名称：新建/直连注册的节点没有名字，
-				// 管理员改过名（DB 有值）则始终以 DB 为准，不会被上报覆盖。
-				if node.Name == "" && s.Name != "" {
-					db.Model(&node).Update("name", cleanField(s.Name, 64))
-					node.Name = cleanField(s.Name, 64)
-				}
-
-				if node.Denied {
-					c.JSON(200, AgentResponse{Status: "stop"})
+				errTx := db.Transaction(func(tx *gorm.DB) error {
+					if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Node{AgentID: s.AgentID}).Error; err != nil {
+						return err
+					}
+					if err := tx.First(&node, "agent_id = ?", s.AgentID).Error; err != nil {
+						return err
+					}
+					// 首次上报采纳 Agent 报告的名称；管理员改过的名字不被覆盖
+					if node.Name == "" && s.Name != "" {
+						if err := tx.Model(&node).Update("name", cleanField(s.Name, 64)).Error; err != nil {
+							return err
+						}
+						node.Name = cleanField(s.Name, 64)
+					}
+					if node.Denied {
+						return errHeartbeatDenied
+					}
+					if node.CountryCode == "" {
+						lookupCountryForNode(s.AgentID, s.IP)
+					}
+					// 同步架构 / 版本，并处理更新回执
+					nodeUpdates := map[string]interface{}{}
+					if s.Arch != "" {
+						node.Arch = normalizeArch(s.Arch)
+						nodeUpdates["arch"] = node.Arch
+					}
+					if s.Version != "" {
+						node.AgentVersion = s.Version
+						nodeUpdates["agent_version"] = s.Version
+					}
+					if node.PendingUpdate != "" && s.Version == node.PendingUpdate {
+						nodeUpdates["pending_update"] = ""
+						node.PendingUpdate = ""
+					}
+					if len(nodeUpdates) > 0 {
+						if err := tx.Model(&Node{}).Where("agent_id = ?", s.AgentID).Updates(nodeUpdates).Error; err != nil {
+							return err
+						}
+					}
+					// ping 样本：心跳 5s / ping 20s，内部去重
+					for target, delay := range s.PingResults {
+						recordPingSampleWith(tx, s.AgentID, target, delay)
+					}
+					// 资源历史按节点限频采样（至少间隔 1 分钟），分钟对齐避免曲线偏斜
+					if shouldSampleResources(s.AgentID) {
+						now := time.Now()
+						rows := []MonitorHistory{
+							{AgentID: s.AgentID, Type: "cpu", Value: s.CPUUsage, CreatedAt: now},
+							{AgentID: s.AgentID, Type: "mem", Value: s.MemUsedPercent, CreatedAt: now},
+							{AgentID: s.AgentID, Type: "disk", Value: s.DiskUsedPercent, CreatedAt: now},
+							{AgentID: s.AgentID, Type: "net_in", Value: float64(s.NetInSpeed), CreatedAt: now},
+							{AgentID: s.AgentID, Type: "net_out", Value: float64(s.NetOutSpeed), CreatedAt: now},
+						}
+						if s.Load1 > 0 {
+							rows = append(rows, MonitorHistory{AgentID: s.AgentID, Type: "load1", Value: s.Load1, CreatedAt: now})
+						}
+						if s.ProcessCount > 0 {
+							rows = append(rows, MonitorHistory{AgentID: s.AgentID, Type: "procs", Value: float64(s.ProcessCount), CreatedAt: now})
+						}
+						if err := tx.Create(&rows).Error; err != nil {
+							return err
+						}
+						// 心跳到达即在线；离线状态由后台任务补记
+						if err := tx.Create(&NodeStatusSample{AgentID: s.AgentID, Online: true, CreatedAt: now}).Error; err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+				if errTx != nil {
+					if errTx != errHeartbeatDenied {
+						log.Printf("[report] 心跳落库失败 %s: %v", s.AgentID, errTx)
+					}
+					c.JSON(200, AgentResponse{Status: "error"})
 					return
-				}
-
-				if node.CountryCode == "" {
-					lookupCountryForNode(s.AgentID, s.IP)
-				}
-
-				// [新增] 同步客户端架构 / 版本，并处理更新回执
-				if s.Arch != "" {
-					node.Arch = normalizeArch(s.Arch)
-				}
-				if s.Version != "" {
-					node.AgentVersion = s.Version
-				}
-				nodeUpdates := map[string]interface{}{}
-				if s.Arch != "" {
-					nodeUpdates["arch"] = normalizeArch(s.Arch)
-				}
-				if s.Version != "" {
-					nodeUpdates["agent_version"] = s.Version
-				}
-				if node.PendingUpdate != "" && s.Version == node.PendingUpdate {
-					nodeUpdates["pending_update"] = ""
-					node.PendingUpdate = ""
-				}
-				if len(nodeUpdates) > 0 {
-					db.Model(&Node{}).Where("agent_id = ?", s.AgentID).Updates(nodeUpdates)
-				}
-
-				// ping 成功与失败都落库；心跳 5s / ping 20s，内部做去重
-				for target, delay := range s.PingResults {
-					recordPingSample(s.AgentID, target, delay)
-				}
-				// 资源历史按节点限频采样（至少间隔 1 分钟）。
-				// 旧实现判断「挂钟秒数 < 5」，同一分钟可能采两次、也可能一次不采，
-				// 采到的时间点会规律性地偏斜，前端曲线因此失真。
-				if shouldSampleResources(s.AgentID) {
-					now := time.Now()
-					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "cpu", Value: s.CPUUsage, CreatedAt: now})
-					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "mem", Value: s.MemUsedPercent, CreatedAt: now})
-					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "disk", Value: s.DiskUsedPercent, CreatedAt: now})
-					// 网络速率历史：趋势图需要，早期只存了瞬时值
-					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "net_in", Value: float64(s.NetInSpeed), CreatedAt: now})
-					db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "net_out", Value: float64(s.NetOutSpeed), CreatedAt: now})
-					// 负载与进程数：机器容量规划最有用的两条长期曲线
-					if s.Load1 > 0 {
-						db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "load1", Value: s.Load1, CreatedAt: now})
-					}
-					if s.ProcessCount > 0 {
-						db.Create(&MonitorHistory{AgentID: s.AgentID, Type: "procs", Value: float64(s.ProcessCount), CreatedAt: now})
-					}
-					// 心跳到达即在线；离线状态由后台任务补记
-					db.Create(&NodeStatusSample{AgentID: s.AgentID, Online: true, CreatedAt: now})
 				}
 
 				s.Name = node.Name
@@ -565,12 +632,10 @@ func runServer(port string) {
 			// 原实现把 RLock 一直 defer 到函数结束，而序列化上百个节点的 JSON
 			// 根本不需要占着这把锁 —— 那期间所有 Agent 的心跳上报都会堵在
 			// cacheMutex.Lock() 上，节点越多越明显。
-			snapshot := make(map[string]SystemStatus, len(statusCache))
-			cacheMutex.RLock()
-			for k, v := range statusCache {
-				snapshot[k] = v
-			}
-			cacheMutex.RUnlock()
+			// P1 修复：深拷贝快照后再脱敏。浅拷贝只复制切片头，
+			// 锁外改写 Interfaces[i] 会写回全局缓存底层数组 —— 造成竞态
+			// 且让管理员界面的网卡地址被永久清空。
+			snapshot := snapshotStatusCache()
 
 			res := make(map[string]SystemStatus, len(nodes))
 			for _, n := range nodes {

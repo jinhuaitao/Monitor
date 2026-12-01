@@ -12,7 +12,10 @@ package main
 //   ③ 聚合出每个目标的「在线节点数 / 成功率 / 平均与 P95 延迟」供面板展示
 
 import (
+	"log"
 	"sort"
+
+	"gorm.io/gorm"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,19 +68,29 @@ func shouldRecordPing(agentID, target string) bool {
 
 // recordPingSample 由 /api/report 调用。delay > 0 成功，< 0 失败。
 func recordPingSample(agentID, target string, delay int64) {
-	if db == nil || target == "" || !shouldRecordPing(agentID, target) {
+	recordPingSampleWith(db, agentID, target, delay)
+}
+
+// recordPingSampleWith 允许传入事务句柄：心跳的多条写必须同事务提交，
+// 否则进程中途退出会留下「节点已建但历史缺失」等半状态。
+func recordPingSampleWith(tx *gorm.DB, agentID, target string, delay int64) {
+	if tx == nil || target == "" || !shouldRecordPing(agentID, target) {
 		return
 	}
 	now := time.Now()
 	k := pingKey(agentID, target)
 	if delay > 0 {
-		db.Create(&MonitorHistory{AgentID: agentID, Type: "ping", Target: target, Value: float64(delay), CreatedAt: now})
+		if err := tx.Create(&MonitorHistory{AgentID: agentID, Type: "ping", Target: target, Value: float64(delay), CreatedAt: now}).Error; err != nil {
+			log.Printf("[ping] 写成功样本失败 %s/%s: %v", agentID, target, err)
+		}
 		targetConsecutiveFails.Lock()
 		delete(targetConsecutiveFails.m, k)
 		targetConsecutiveFails.Unlock()
 	} else {
 		// 失败样本：Value=1。成功不写这条，因此成功率 = ping数/(ping数+ping_fail数)
-		db.Create(&MonitorHistory{AgentID: agentID, Type: "ping_fail", Target: target, Value: 1, CreatedAt: now})
+		if err := tx.Create(&MonitorHistory{AgentID: agentID, Type: "ping_fail", Target: target, Value: 1, CreatedAt: now}).Error; err != nil {
+			log.Printf("[ping] 写失败样本失败 %s/%s: %v", agentID, target, err)
+		}
 		targetConsecutiveFails.Lock()
 		targetConsecutiveFails.m[k]++
 		targetConsecutiveFails.Unlock()
