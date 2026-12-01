@@ -43,9 +43,21 @@ function health(s) {
 function hcolor(h) { return h >= 80 ? 'var(--success)' : h >= 60 ? 'var(--warning)' : 'var(--danger)' }
 
 /* ---------- 主题与背景 ---------- */
+// 与控制台 renderThemeIcon 同一套图标：亮色=月亮，深色=太阳
+function renderThemeIcon() {
+  var b = $('gTheme'); if (!b) return;
+  var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+  var paths = dark
+    ? '<circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M2 12h2M20 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/>'
+    : '<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>';
+  b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">' + paths + '</svg>';
+}
 function applyTheme(t) {
   document.documentElement.setAttribute('data-theme', t);
   localStorage.setItem('hm_theme', t);
+  var m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.setAttribute('content', t === 'dark' ? '#0b0d12' : '#f7f8fa');
+  renderThemeIcon();
 }
 // 与控制台 applyBackground 同逻辑：Bing 每日壁纸 / 自定义图片
 function applyBackground() {
@@ -56,7 +68,8 @@ function applyBackground() {
   else if (G.bgType === 'custom' && G.bgUrl) { l.style.backgroundImage = 'url(' + G.bgUrl + ')'; l.classList.add('wallpaper') }
 }
 (function initTheme() {
-  var t = G.theme || localStorage.getItem('hm_theme') ||
+  // 与管理页一致：用户手动切换过的主题优先，服务端主题只作为默认值
+  var t = localStorage.getItem('hm_theme') || G.theme ||
     (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   applyTheme(t);
   applyBackground();
