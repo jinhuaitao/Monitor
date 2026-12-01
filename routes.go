@@ -194,6 +194,9 @@ func runServer(port string) {
 		bgUrl := globalConfig.BgCustomURL
 		bgBlur := globalConfig.BgBlur
 		cardOp := globalConfig.CardOpacity
+		cardRadius := globalConfig.CardRadius
+		accent := globalConfig.AccentColor
+		veil := globalConfig.WallpaperVeil
 		globalConfig.RUnlock()
 		t, _ := template.New("s").Parse(htmlLogin)
 		t.Execute(c.Writer, map[string]interface{}{
@@ -203,6 +206,7 @@ func runServer(port string) {
 			"BtnText":  "立即注册",
 			"Theme":    theme,
 			"BgType":   bgType, "BgCustomURL": bgUrl, "BgBlur": bgBlur, "CardOpacity": cardOp,
+			"CardRadius": cardRadius, "Accent": accent, "WallpaperVeil": veil,
 			"Version": displayVersion(),
 			"Err":     c.Query("err"),
 		})
@@ -259,6 +263,9 @@ func runServer(port string) {
 		bgUrl := globalConfig.BgCustomURL
 		bgBlur := globalConfig.BgBlur
 		cardOp := globalConfig.CardOpacity
+		cardRadius := globalConfig.CardRadius
+		accent := globalConfig.AccentColor
+		veil := globalConfig.WallpaperVeil
 		globalConfig.RUnlock()
 		t, _ := template.New("l").Parse(htmlLogin)
 		t.Execute(c.Writer, map[string]interface{}{
@@ -268,6 +275,7 @@ func runServer(port string) {
 			"BtnText":  "登 录",
 			"Theme":    theme,
 			"BgType":   bgType, "BgCustomURL": bgUrl, "BgBlur": bgBlur, "CardOpacity": cardOp,
+			"CardRadius": cardRadius, "Accent": accent, "WallpaperVeil": veil,
 			"Version": displayVersion(),
 			"Err":     c.Query("err"),
 		})

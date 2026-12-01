@@ -13,36 +13,34 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Hub Monitor">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<!-- 与控制台共用设计令牌 / 按钮 / 输入框 / 卡片 / 壁纸遮罩，避免两套主题各画各的 -->
+<link rel="stylesheet" href="/assets/app.css">
 <style>
-:root{--bg:#f7f8fa;--surface:#fff;--border:#e4e7ec;--text:#101828;--text-2:#475467;--text-3:#98a2b3;--brand:#4f46e5;--brand-2:#7c3aed;--danger:#dc2626;--r:12px}
-[data-theme="dark"]{--bg:#0b0d12;--surface:#14171f;--border:#252a35;--text:#f2f4f7;--text-2:#a4adbd;--text-3:#6b7688;--brand:#6366f1;--brand-2:#a78bfa;--danger:#f87171}
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;font-family:'Inter',-apple-system,'PingFang SC',sans-serif;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
-#bg{position:fixed;inset:0;z-index:-1;background:var(--bg);background-size:cover;background-position:center}
-#bg.default::before,#bg.default::after{content:'';position:absolute;border-radius:50%;filter:blur(90px);opacity:.5}
-#bg.default::before{width:50vw;height:50vw;background:radial-gradient(circle,var(--brand),transparent 65%);top:-20vw;left:-10vw}
-#bg.default::after{width:44vw;height:44vw;background:radial-gradient(circle,var(--brand-2),transparent 65%);bottom:-18vw;right:-8vw}
-.card{width:100%;max-width:400px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:38px 34px;box-shadow:0 20px 48px -20px rgba(16,24,40,.25);animation:up .4s cubic-bezier(.2,.8,.3,1)}
-@keyframes up{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
-.brand{text-align:center;margin-bottom:28px}
-.logo{width:50px;height:50px;margin:0 auto 16px;border-radius:13px;background:linear-gradient(135deg,var(--brand),var(--brand-2));color:#fff;display:flex;align-items:center;justify-content:center;font-size:24px;box-shadow:0 10px 24px -8px var(--brand)}
+body{min-height:100vh;overflow:auto;display:flex;align-items:center;justify-content:center;padding:20px}
+.login-card{width:100%;max-width:420px;padding:36px 32px;animation:loginUp .4s cubic-bezier(.2,.8,.3,1)}
+@keyframes loginUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.login-top{position:fixed;top:14px;right:16px;z-index:2;display:flex;gap:8px}
+.brand{text-align:center;margin-bottom:26px}
+.logo{width:50px;height:50px;margin:0 auto 15px;border-radius:13px;display:flex;align-items:center;justify-content:center;
+  font-size:24px;color:#fff;background:linear-gradient(135deg,var(--brand),var(--brand-hover));box-shadow:var(--sh-2)}
 h2{margin:0;font-size:21px;font-weight:800;letter-spacing:-.6px}
-.sub{margin:7px 0 0;font-size:13px;color:var(--text-2)}
+.sub{margin:7px 0 0;font-size:12.5px;color:var(--text-2)}
 .field{margin-bottom:14px}
 label{display:block;font-size:11.5px;font-weight:700;color:var(--text-2);margin-bottom:6px}
-input{width:100%;height:42px;padding:0 13px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--text);outline:none;font-size:14px;font-family:inherit;transition:.15s}
-input:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(79,70,229,.14);background:var(--surface)}
-input::placeholder{color:var(--text-3)}
-button{width:100%;height:42px;margin-top:8px;border:none;border-radius:9px;background:linear-gradient(135deg,var(--brand),var(--brand-2));color:#fff;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit;transition:.2s;box-shadow:0 8px 20px -8px var(--brand)}
-button:hover{transform:translateY(-1px);filter:brightness(1.06)}
-button:active{transform:none}
-.err{display:flex;gap:8px;align-items:flex-start;padding:10px 12px;border:1px solid rgba(220,38,38,.3);border-radius:9px;background:rgba(220,38,38,.08);color:var(--danger);font-size:12.5px;line-height:1.55;margin-bottom:16px}
+.login-card .input{height:42px;font-size:13.5px;background:var(--bg)}
+.login-card .input:focus{background:var(--surface)}
+.submit{width:100%;height:42px;margin-top:8px;font-size:13.5px}
+.err{display:flex;gap:8px;align-items:flex-start;padding:10px 12px;margin-bottom:16px;border:1px solid var(--danger-border);
+  border-radius:var(--r);background:var(--danger-soft);color:var(--danger);font-size:12.5px;line-height:1.55}
 .foot{text-align:center;margin-top:22px;font-size:11px;color:var(--text-3);display:flex;gap:10px;justify-content:center}
+@media(max-width:640px){.login-card{padding:28px 22px}}
 </style>
 </head>
-<body>
-<div id="bg"></div>
-<div class="card">
+<body style="--card-op:{{ .CardOpacity }}">
+<div id="bg-layer"></div>
+<div class="login-top"><button class="tb-btn tb-icon-btn" id="themeBtn" title="切换明暗主题"></button></div>
+
+<div class="card login-card">
   <div class="brand">
     <div class="logo">⚡</div>
     <h2>Hub Monitor</h2>
@@ -50,22 +48,67 @@ button:active{transform:none}
   </div>
   <form method="POST" action="{{ .Action }}">
     {{ if .Err }}<div class="err"><span>⚠️</span><span>{{ .Err }}</span></div>{{ end }}
-    <div class="field"><label>用户名</label><input type="text" name="username" placeholder="请输入用户名" required autocomplete="off"></div>
-    <div class="field"><label>密码</label><input type="password" name="password" placeholder="请输入密码" required></div>
-    <button type="submit">{{ .BtnText }}</button>
+    <div class="field"><label>用户名</label><input class="input" type="text" name="username" placeholder="请输入用户名" required autocomplete="off"></div>
+    <div class="field"><label>密码</label><input class="input" type="password" name="password" placeholder="请输入密码" required></div>
+    <button type="submit" class="btn btn-block submit">{{ .BtnText }}</button>
   </form>
   <div class="foot"><span>© 2026 Hub Monitor</span><span>v{{ .Version }}</span></div>
 </div>
 <script>
+/* 与控制台同款外观：壁纸/卡片透明度/圆角/强调色/明暗主题 */
+var ACCENTS={
+  indigo:{light:['#4f46e5','#4338ca','#eef2ff','#c7d2fe'],dark:['#6366f1','#818cf8','#1e2233','#3730a3']},
+  blue:{light:['#2563eb','#1d4ed8','#eff6ff','#bfdbfe'],dark:['#60a5fa','#93c5fd','#0c1f3d','#1e3a8a']},
+  green:{light:['#059669','#047857','#ecfdf5','#a7f3d0'],dark:['#34d399','#6ee7b7','#052e24','#065f46']},
+  orange:{light:['#ea580c','#c2410c','#fff7ed','#fed7aa'],dark:['#fb923c','#fdba74','#2d1505','#7c2d12']},
+  rose:{light:['#e11d48','#be1234','#fff1f2','#fecdd3'],dark:['#fb7185','#fda4af','#2d0a10','#881337']},
+  purple:{light:['#7c3aed','#6d28d9','#f5f3ff','#ddd6fe'],dark:['#a78bfa','#c4b5fd','#21143d','#4c1d95']},
+  cyan:{light:['#0891b2','#0e7490','#ecfeff','#a5f3fc'],dark:['#22d3ee','#67e8f9','#083344','#155e75']}
+};
+function applyAccent(key){
+  var a=ACCENTS[key];if(!a)return;
+  var dark=document.documentElement.getAttribute('data-theme')==='dark';
+  var v=a[dark?'dark':'light'],r=document.documentElement.style;
+  r.setProperty('--brand',v[0]);r.setProperty('--brand-hover',v[1]);
+  r.setProperty('--brand-soft',v[2]);r.setProperty('--brand-border',v[3]);
+}
+function renderThemeIcon(){
+  var b=document.getElementById('themeBtn');if(!b)return;
+  var dark=document.documentElement.getAttribute('data-theme')==='dark';
+  var paths=dark
+    ? '<circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M2 12h2M20 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/>'
+    : '<path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/>';
+  b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">'+paths+'</svg>';
+}
+// 圆角 / 壁纸遮罩：与管理页 applyAppearanceVars 同口径（0 表示用 CSS 默认遮罩）
+function applyAppearance(){
+  var r=document.documentElement.style;
+  var rd={{ .CardRadius }}||12;
+  r.setProperty('--r-lg',rd+'px');r.setProperty('--r-xl',(rd+4)+'px');
+  var vl={{ .WallpaperVeil }}||0;
+  if(vl>0){r.setProperty('--wallpaper-veil',vl);r.setProperty('--wallpaper-veil-dark',Math.min(1,vl+0.06))}
+}
+function applyTheme(t){
+  document.documentElement.setAttribute('data-theme',t);
+  localStorage.setItem('hm_theme',t);
+  var m=document.querySelector('meta[name="theme-color"]');
+  if(m)m.setAttribute('content',t==='dark'?'#0b0d12':'#f7f8fa');
+  applyAccent('{{ .Accent }}');renderThemeIcon();
+}
 (function(){
-  var bg=document.getElementById('bg'),type='{{ .BgType }}',url='{{ .BgCustomURL }}',blur={{ .BgBlur }};
+  var bg=document.getElementById('bg-layer'),type='{{ .BgType }}',url='{{ .BgCustomURL }}',blur={{ .BgBlur }};
   bg.style.filter='blur('+blur+'px)';
   if(type==='bing')bg.style.backgroundImage='url(/api/bing)';
   else if(type==='custom'&&url)bg.style.backgroundImage='url('+url+')';
-  else bg.classList.add('default');
-  var t=document.documentElement.getAttribute('data-theme')||localStorage.getItem('hm_theme')||(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
-  document.documentElement.setAttribute('data-theme',t);
-  var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',t==='dark'?'#0b0d12':'#f7f8fa');
+  if(type!=='')bg.classList.add('wallpaper');
+  applyAppearance();
+  // 本地手动切换优先，服务端主题仅作为默认值（与管理页/游客页一致）
+  var t=localStorage.getItem('hm_theme')||'{{ .Theme }}'||
+    (window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+  applyTheme(t);
+  document.getElementById('themeBtn').onclick=function(){
+    applyTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark');
+  };
   if('serviceWorker' in navigator&&(location.protocol==='https:'||['localhost','127.0.0.1'].indexOf(location.hostname)>=0)){
     navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(){});
   }
