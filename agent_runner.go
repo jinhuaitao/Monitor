@@ -27,6 +27,36 @@ import (
 	"github.com/shirou/gopsutil/v3/process"
 )
 
+// 上报字段的上限。心跳报文只有几 KB，这些数字对正常机器绰绰有余，
+// 但能把「被篡改的 Agent 往面板塞超长字符串/超大集合」的成本挡住。
+const (
+	maxPingTargets = 64
+	maxPartitions  = 32
+	maxInterfaces  = 32
+	maxAddrsPerIf  = 8
+	maxTCPStats    = 32
+)
+
+func clampPct(v float64) float64 {
+	if v < 0 || v != v { // v != v 用于拦截 NaN
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+func clampNonNeg(v, max float64) float64 {
+	if v < 0 || v != v {
+		return 0
+	}
+	if v > max {
+		return max
+	}
+	return v
+}
+
 func sanitizeReport(s *SystemStatus) {
 	s.AgentID = cleanField(s.AgentID, 64)
 	s.OS = cleanField(s.OS, 64)
@@ -34,6 +64,26 @@ func sanitizeReport(s *SystemStatus) {
 	s.Version = cleanField(s.Version, 32)
 	s.Arch = cleanField(s.Arch, 16)
 	s.CPUModel = cleanField(s.CPUModel, 96)
+	s.Name = cleanField(s.Name, 64)
+	s.Hostname = cleanField(s.Hostname, 64)
+	s.Kernel = cleanField(s.Kernel, 64)
+	s.OSRelease = cleanField(s.OSRelease, 64)
+	s.Timezone = cleanField(s.Timezone, 64)
+	s.Group = cleanField(s.Group, 32)
+
+	// 百分比越界会直接变成「CPU 1200%」这类界面噪音，也会让阈值告警失真
+	s.CPUUsage = clampPct(s.CPUUsage)
+	s.MemUsedPercent = clampPct(s.MemUsedPercent)
+	s.DiskUsedPercent = clampPct(s.DiskUsedPercent)
+	s.Load1 = clampNonNeg(s.Load1, 1e6)
+	s.Load5 = clampNonNeg(s.Load5, 1e6)
+	s.Load15 = clampNonNeg(s.Load15, 1e6)
+	if s.ProcessCount < 0 || s.ProcessCount > 1e7 {
+		s.ProcessCount = 0
+	}
+	if s.CPUCores < 0 || s.CPUCores > 4096 {
+		s.CPUCores = 0
+	}
 
 	// 容量字段同样不可信：一个被篡改的 Agent 可以上报 2^64-1，
 	// 前端会把它渲染成天文数字。超过 1 PiB 的一律视为无效置零，
@@ -44,6 +94,60 @@ func sanitizeReport(s *SystemStatus) {
 	}
 	if s.DiskTotal > maxSaneBytes {
 		s.DiskTotal = 0
+	}
+
+	// ping 结果的键就是目标地址，会被写库并参与索引 —— 必须限长、限条数
+	if s.PingResults != nil {
+		cleaned := make(map[string]int64, len(s.PingResults))
+		for k, v := range s.PingResults {
+			if len(cleaned) >= maxPingTargets {
+				break
+			}
+			k = cleanField(k, 128)
+			if k == "" {
+				continue
+			}
+			cleaned[k] = v
+		}
+		s.PingResults = cleaned
+	}
+
+	// 分区 / 网卡 / TCP 状态：条数与字符串长度都设上限
+	if len(s.Partitions) > maxPartitions {
+		s.Partitions = s.Partitions[:maxPartitions]
+	}
+	for i := range s.Partitions {
+		s.Partitions[i].MountPoint = cleanField(s.Partitions[i].MountPoint, 128)
+		s.Partitions[i].Device = cleanField(s.Partitions[i].Device, 128)
+		s.Partitions[i].FSType = cleanField(s.Partitions[i].FSType, 32)
+		s.Partitions[i].UsedPct = clampPct(s.Partitions[i].UsedPct)
+	}
+
+	if len(s.Interfaces) > maxInterfaces {
+		s.Interfaces = s.Interfaces[:maxInterfaces]
+	}
+	for i := range s.Interfaces {
+		s.Interfaces[i].Name = cleanField(s.Interfaces[i].Name, 32)
+		s.Interfaces[i].MAC = cleanField(s.Interfaces[i].MAC, 32)
+		if len(s.Interfaces[i].Addresses) > maxAddrsPerIf {
+			s.Interfaces[i].Addresses = s.Interfaces[i].Addresses[:maxAddrsPerIf]
+		}
+		for j := range s.Interfaces[i].Addresses {
+			s.Interfaces[i].Addresses[j] = cleanField(s.Interfaces[i].Addresses[j], 64)
+		}
+	}
+
+	if s.TCPStats != nil {
+		cleaned := make(map[string]uint64, len(s.TCPStats))
+		for k, v := range s.TCPStats {
+			if len(cleaned) >= maxTCPStats {
+				break
+			}
+			if k = cleanField(k, 24); k != "" {
+				cleaned[k] = v
+			}
+		}
+		s.TCPStats = cleaned
 	}
 }
 

@@ -145,7 +145,9 @@ var errHeartbeatDenied = errors.New("node denied")
 // WAL 让心跳写入与面板读取不再互相阻塞；foreign_keys 保证后续声明的外键生效；
 // 连接池限制为 4，避免 SQLite 文件锁模型下过多连接反而放大锁竞争。
 func openDatabase(path string) (*gorm.DB, error) {
-	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	// auto_vacuum=INCREMENTAL 必须在建表前设定：这样删除历史后
+	// 增量 VACUUM 才能真正把空闲页还给文件系统（详见 compactDatabase）。
+	dsn := path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=auto_vacuum(2)"
 	d, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	if err != nil {
 		return nil, err
@@ -160,6 +162,50 @@ func openDatabase(path string) (*gorm.DB, error) {
 	return d, nil
 }
 
+// ensureIndexes 建复合索引。
+//
+// 单列索引对这里的查询几乎没用：面板的查询模式是
+// 「某节点 + 某类型 + 时间窗」或「某目标 + 类型 + 时间窗」，
+// 只有复合索引才能同时命中过滤与排序，否则每次都要扫完整段历史。
+// 用 CREATE INDEX IF NOT EXISTS 而不是 GORM 标签，是为了让老库升级时
+// 也能确定性地补上，且重复执行无副作用。
+func ensureIndexes(d *gorm.DB) {
+	if d == nil {
+		return
+	}
+	stmts := []string{
+		`CREATE INDEX IF NOT EXISTS idx_hist_agent_type_time ON monitor_histories(agent_id, type, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_hist_target_type_time ON monitor_histories(target, type, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_status_agent_time ON node_status_samples(agent_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_alert_agent_kind_time ON alert_events(agent_id, kind, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_nodes_token ON nodes(token)`,
+	}
+	for _, s := range stmts {
+		if err := d.Exec(s).Error; err != nil {
+			// 索引只影响性能，建失败不应阻止面板启动
+			log.Printf("[db] 创建索引失败: %v (%s)", err, s)
+		}
+	}
+}
+
+// panelURL 返回安装命令里应写入的面板地址：优先管理员配置的公网地址，
+// 否则按当前请求推断（TLS → https）。
+// 抽出来是因为「新建节点」与「重新获取安装命令」必须用同一个口径，
+// 否则两处生成的命令会指向不同地址。
+func panelURL(c *gin.Context) string {
+	globalConfig.RLock()
+	u := globalConfig.ServerURL
+	globalConfig.RUnlock()
+	if u != "" {
+		return u
+	}
+	scheme := "http"
+	if c.Request.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + c.Request.Host
+}
+
 func runServer(port string) {
 	var err error
 	dbPath = "monitor.db"
@@ -169,6 +215,7 @@ func runServer(port string) {
 	}
 
 	db.AutoMigrate(&User{}, &AppConfig{}, &Node{}, &MonitorHistory{}, &AuditLog{}, &AlertEvent{}, &NodeStatusSample{}, &AlertSilence{})
+	ensureIndexes(db)
 	// 维护窗口 / 通知投递日志功能已下线：旧版本数据库可能残留这些表，启动时删除
 	for _, table := range []string{"maintenance_windows", "notification_logs"} {
 		if err := db.Exec("DROP TABLE IF EXISTS " + table).Error; err != nil {
@@ -181,22 +228,19 @@ func runServer(port string) {
 	go autoSyncAgentLoop() // 客户端二进制后台自动同步，无需手动点击
 
 	gin.SetMode(gin.ReleaseMode)
-	r := gin.Default()
+	// 不用 gin.Default()：它自带的 Logger 会把每次心跳都写一行，
+	// 100 个节点就是每天上百万行。这里换成会跳过心跳的访问日志。
+	r := gin.New()
+	r.Use(gin.Recovery(), accessLogger(), bodyLimit(8<<20), securityHeaders())
 
-	// 安全增强：不信任任何代理头。
-	// gin 默认把 X-Forwarded-For 当作可信来源，于是 ClientIP() 可被请求方随意伪造 ——
-	// 对「登录限流」这种按 IP 计数的防护来说，等于形同虚设。
-	// 这里显式关掉信任代理，ClientIP()/RemoteIP() 一律回落到真实 TCP 对端。
-	_ = r.SetTrustedProxies(nil)
-
-	// 安全响应头。页面带有大量内联脚本/样式，上严格 CSP 会直接打挂界面；
-	// 这里启用三项零副作用的：禁止内容嗅探、限制同源内嵌、不泄露来源地址。
-	r.Use(func(c *gin.Context) {
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("X-Frame-Options", "SAMEORIGIN")
-		c.Header("Referrer-Policy", "no-referrer")
-		c.Next()
-	})
+	// 反向代理：只有显式声明 TRUSTED_PROXIES 时才采信 X-Forwarded-For。
+	// 不配置 = 沿用原来的严格模式（不信任任何代理头），ClientIP 回落到 TCP 对端；
+	// 配置后 ClientIP 才能还原真实来源，登录限流与审计才不会把所有人算成代理地址。
+	proxies := trustedProxies()
+	if err := r.SetTrustedProxies(proxies); err != nil {
+		log.Printf("[proxy] TRUSTED_PROXIES 配置无效（%v），已回退为不信任任何代理头", err)
+		_ = r.SetTrustedProxies(nil)
+	}
 
 	// PWA：manifest / Service Worker / 运行时绘制的图标 / 离线页
 	registerPWARoutes(r)
@@ -256,7 +300,8 @@ func runServer(port string) {
 		if clientToken == "" {
 			clientToken = c.Query("token")
 		}
-		if clientToken == "" || !tokenEqual(clientToken, t) {
+		// 全局 Token 或节点独立 Token 均可下载（Agent 更新时携带的是自己的凭据）
+		if clientToken == "" || (!tokenEqual(clientToken, t) && agentNodeByToken(clientToken) == nil) {
 			c.AbortWithStatus(401)
 			return
 		}
@@ -276,23 +321,25 @@ func runServer(port string) {
 
 	// 前端静态资源（样式/逻辑已从模板拆分，编译期嵌入二进制）。
 	// 二进制更新即资源更新，缓存 1 小时即可保证一致。
+	// serveAsset 会在首次请求时生成 gzip 版本：app.js + chart.js 合计近 370 KB，
+	// 未压缩时首屏要多等好几个 RTT（尤其是移动网络）。
 	r.GET("/assets/app.js", func(c *gin.Context) {
 		c.Header("Cache-Control", "public, max-age=3600")
-		c.Data(http.StatusOK, "application/javascript; charset=utf-8", appJS)
+		serveAsset(c, "application/javascript; charset=utf-8", "app.js")
 	})
 	r.GET("/assets/app.css", func(c *gin.Context) {
 		c.Header("Cache-Control", "public, max-age=3600")
-		c.Data(http.StatusOK, "text/css; charset=utf-8", appCSS)
+		serveAsset(c, "text/css; charset=utf-8", "app.css")
 	})
 	// Chart.js 本地内嵌（单文件二进制、内网可用）
 	r.GET("/assets/chart.js", func(c *gin.Context) {
 		c.Header("Cache-Control", "public, max-age=3600")
-		c.Data(http.StatusOK, "application/javascript; charset=utf-8", chartJS)
+		serveAsset(c, "application/javascript; charset=utf-8", "chart.js")
 	})
 	// 游客公开页脚本（只读快照渲染，不含任何管理逻辑）
 	r.GET("/assets/guest.js", func(c *gin.Context) {
 		c.Header("Cache-Control", "public, max-age=3600")
-		c.Data(http.StatusOK, "application/javascript; charset=utf-8", guestJS)
+		serveAsset(c, "application/javascript; charset=utf-8", "guest.js")
 	})
 
 	// 访客与管理员看到的是两套完全不同的页面：
@@ -479,7 +526,6 @@ func runServer(port string) {
 
 		api.POST("/report", func(c *gin.Context) {
 			globalConfig.RLock()
-			t := globalConfig.Token
 			targets := globalConfig.PingTargets
 			globalConfig.RUnlock()
 			// 安全增强: 优先从 Header 获取 Token
@@ -488,126 +534,135 @@ func runServer(port string) {
 				clientToken = c.Query("token")
 			} // 兼容旧方式
 
-			if !tokenEqual(clientToken, t) {
-				c.AbortWithStatus(401)
+			// 空凭据直接拒绝：不必为一个注定失败的请求解析 JSON
+			if clientToken == "" {
+				c.AbortWithStatus(http.StatusUnauthorized)
 				return
 			}
 
 			var s SystemStatus
-			if err := c.ShouldBindJSON(&s); err == nil {
-				// 先收敛不可信字段，再进入缓存 / 数据库 / 界面
-				sanitizeReport(&s)
-				s.LastUpdate = time.Now()
-				if s.IP == "" {
-					s.IP = c.ClientIP()
-				}
-
-				// 心跳的多条写放进同一事务：进程被杀或中途报错时不会留下
-				// 「节点已建但历史缺失」这类半状态（WAL 只解决读写阻塞，不解决原子性）。
-				var node Node
-				errTx := db.Transaction(func(tx *gorm.DB) error {
-					if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Node{AgentID: s.AgentID}).Error; err != nil {
-						return err
-					}
-					if err := tx.First(&node, "agent_id = ?", s.AgentID).Error; err != nil {
-						return err
-					}
-					// 首次上报采纳 Agent 报告的名称；管理员改过的名字不被覆盖
-					if node.Name == "" && s.Name != "" {
-						if err := tx.Model(&node).Update("name", cleanField(s.Name, 64)).Error; err != nil {
-							return err
-						}
-						node.Name = cleanField(s.Name, 64)
-					}
-					if node.Denied {
-						return errHeartbeatDenied
-					}
-					if node.CountryCode == "" {
-						lookupCountryForNode(s.AgentID, s.IP)
-					}
-					// 同步架构 / 版本，并处理更新回执
-					nodeUpdates := map[string]interface{}{}
-					if s.Arch != "" {
-						node.Arch = normalizeArch(s.Arch)
-						nodeUpdates["arch"] = node.Arch
-					}
-					if s.Version != "" {
-						node.AgentVersion = s.Version
-						nodeUpdates["agent_version"] = s.Version
-					}
-					if node.PendingUpdate != "" && s.Version == node.PendingUpdate {
-						nodeUpdates["pending_update"] = ""
-						node.PendingUpdate = ""
-					}
-					if len(nodeUpdates) > 0 {
-						if err := tx.Model(&Node{}).Where("agent_id = ?", s.AgentID).Updates(nodeUpdates).Error; err != nil {
-							return err
-						}
-					}
-					// ping 样本：心跳 5s / ping 20s，内部去重
-					for target, delay := range s.PingResults {
-						recordPingSampleWith(tx, s.AgentID, target, delay)
-					}
-					// 资源历史按节点限频采样（至少间隔 1 分钟），分钟对齐避免曲线偏斜
-					if shouldSampleResources(s.AgentID) {
-						now := time.Now()
-						rows := []MonitorHistory{
-							{AgentID: s.AgentID, Type: "cpu", Value: s.CPUUsage, CreatedAt: now},
-							{AgentID: s.AgentID, Type: "mem", Value: s.MemUsedPercent, CreatedAt: now},
-							{AgentID: s.AgentID, Type: "disk", Value: s.DiskUsedPercent, CreatedAt: now},
-							{AgentID: s.AgentID, Type: "net_in", Value: float64(s.NetInSpeed), CreatedAt: now},
-							{AgentID: s.AgentID, Type: "net_out", Value: float64(s.NetOutSpeed), CreatedAt: now},
-						}
-						if s.Load1 > 0 {
-							rows = append(rows, MonitorHistory{AgentID: s.AgentID, Type: "load1", Value: s.Load1, CreatedAt: now})
-						}
-						if s.ProcessCount > 0 {
-							rows = append(rows, MonitorHistory{AgentID: s.AgentID, Type: "procs", Value: float64(s.ProcessCount), CreatedAt: now})
-						}
-						if err := tx.Create(&rows).Error; err != nil {
-							return err
-						}
-						// 心跳到达即在线；离线状态由后台任务补记
-						if err := tx.Create(&NodeStatusSample{AgentID: s.AgentID, Online: true, CreatedAt: now}).Error; err != nil {
-							return err
-						}
-					}
-					return nil
-				})
-				if errTx != nil {
-					if errTx != errHeartbeatDenied {
-						log.Printf("[report] 心跳落库失败 %s: %v", s.AgentID, errTx)
-					}
-					c.JSON(200, AgentResponse{Status: "error"})
-					return
-				}
-
-				s.Name = node.Name
-				s.HideID = node.HideID
-				s.SortOrder = node.SortOrder
-				s.CountryCode = node.CountryCode
-				s.PingTargets = targets
-				s.Arch = node.Arch
-				s.PendingUpdate = ""
-
-				// [新增] 如需更新，随心跳下发自更新指令
-				upd := buildUpdateCommand(node)
-				if upd != nil {
-					s.PendingUpdate = upd.Version
-				}
-
-				cacheMutex.Lock()
-				statusCache[s.AgentID] = s
-				cacheMutex.Unlock()
-				globalConfig.RLock()
-				hbSec, pingSec := globalConfig.HeartbeatSec, globalConfig.PingSec
-				globalConfig.RUnlock()
-				c.JSON(200, AgentResponse{Status: "ok", PingTargets: targets, Update: upd,
-					HeartbeatSec: hbSec, PingSec: pingSec})
-			} else {
+			if err := c.ShouldBindJSON(&s); err != nil {
 				// 静默吞掉解析错误会返回 200 空响应，Agent 侧的故障从此无从排查
 				c.AbortWithStatus(400)
+				return
 			}
+			// 先收敛不可信字段，再进入缓存 / 数据库 / 界面
+			sanitizeReport(&s)
+
+			// 身份以 Token 为准：命中节点独立凭据时，请求体里的 agent_id 只用于校验一致性
+			agentID, _, status := authorizeReport(clientToken, s.AgentID)
+			if status != http.StatusOK {
+				c.AbortWithStatus(status)
+				return
+			}
+			s.AgentID = agentID
+			s.LastUpdate = time.Now()
+			if s.IP == "" {
+				s.IP = clientIP(c)
+			}
+
+			// 心跳的多条写放进同一事务：进程被杀或中途报错时不会留下
+			// 「节点已建但历史缺失」这类半状态（WAL 只解决读写阻塞，不解决原子性）。
+			var node Node
+			errTx := db.Transaction(func(tx *gorm.DB) error {
+				if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Node{AgentID: s.AgentID}).Error; err != nil {
+					return err
+				}
+				if err := tx.First(&node, "agent_id = ?", s.AgentID).Error; err != nil {
+					return err
+				}
+				// 首次上报采纳 Agent 报告的名称；管理员改过的名字不被覆盖
+				if node.Name == "" && s.Name != "" {
+					if err := tx.Model(&node).Update("name", cleanField(s.Name, 64)).Error; err != nil {
+						return err
+					}
+					node.Name = cleanField(s.Name, 64)
+				}
+				if node.Denied {
+					return errHeartbeatDenied
+				}
+				if node.CountryCode == "" {
+					lookupCountryForNode(s.AgentID, s.IP)
+				}
+				// 同步架构 / 版本，并处理更新回执
+				nodeUpdates := map[string]interface{}{}
+				if s.Arch != "" {
+					node.Arch = normalizeArch(s.Arch)
+					nodeUpdates["arch"] = node.Arch
+				}
+				if s.Version != "" {
+					node.AgentVersion = s.Version
+					nodeUpdates["agent_version"] = s.Version
+				}
+				if node.PendingUpdate != "" && s.Version == node.PendingUpdate {
+					nodeUpdates["pending_update"] = ""
+					node.PendingUpdate = ""
+				}
+				if len(nodeUpdates) > 0 {
+					if err := tx.Model(&Node{}).Where("agent_id = ?", s.AgentID).Updates(nodeUpdates).Error; err != nil {
+						return err
+					}
+				}
+				// ping 样本：心跳 5s / ping 20s，内部去重
+				for target, delay := range s.PingResults {
+					recordPingSampleWith(tx, s.AgentID, target, delay)
+				}
+				// 资源历史按节点限频采样（至少间隔 1 分钟），分钟对齐避免曲线偏斜
+				if shouldSampleResources(s.AgentID) {
+					now := time.Now()
+					rows := []MonitorHistory{
+						{AgentID: s.AgentID, Type: "cpu", Value: s.CPUUsage, CreatedAt: now},
+						{AgentID: s.AgentID, Type: "mem", Value: s.MemUsedPercent, CreatedAt: now},
+						{AgentID: s.AgentID, Type: "disk", Value: s.DiskUsedPercent, CreatedAt: now},
+						{AgentID: s.AgentID, Type: "net_in", Value: float64(s.NetInSpeed), CreatedAt: now},
+						{AgentID: s.AgentID, Type: "net_out", Value: float64(s.NetOutSpeed), CreatedAt: now},
+					}
+					if s.Load1 > 0 {
+						rows = append(rows, MonitorHistory{AgentID: s.AgentID, Type: "load1", Value: s.Load1, CreatedAt: now})
+					}
+					if s.ProcessCount > 0 {
+						rows = append(rows, MonitorHistory{AgentID: s.AgentID, Type: "procs", Value: float64(s.ProcessCount), CreatedAt: now})
+					}
+					if err := tx.Create(&rows).Error; err != nil {
+						return err
+					}
+					// 心跳到达即在线；离线状态由后台任务补记
+					if err := tx.Create(&NodeStatusSample{AgentID: s.AgentID, Online: true, CreatedAt: now}).Error; err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if errTx != nil {
+				if errTx != errHeartbeatDenied {
+					log.Printf("[report] 心跳落库失败 %s: %v", s.AgentID, errTx)
+				}
+				c.JSON(200, AgentResponse{Status: "error"})
+				return
+			}
+
+			s.Name = node.Name
+			s.HideID = node.HideID
+			s.SortOrder = node.SortOrder
+			s.CountryCode = node.CountryCode
+			s.PingTargets = targets
+			s.Arch = node.Arch
+			s.PendingUpdate = ""
+
+			// [新增] 如需更新，随心跳下发自更新指令
+			upd := buildUpdateCommand(node)
+			if upd != nil {
+				s.PendingUpdate = upd.Version
+			}
+
+			cacheMutex.Lock()
+			statusCache[s.AgentID] = s
+			cacheMutex.Unlock()
+			globalConfig.RLock()
+			hbSec, pingSec := globalConfig.HeartbeatSec, globalConfig.PingSec
+			globalConfig.RUnlock()
+			c.JSON(200, AgentResponse{Status: "ok", PingTargets: targets, Update: upd,
+				HeartbeatSec: hbSec, PingSec: pingSec})
 		})
 
 		api.GET("/stats", func(c *gin.Context) {
@@ -645,16 +700,6 @@ func runServer(port string) {
 
 				// 2. 优先读取缓存中的实时数据
 				if v, ok := snapshot[n.AgentID]; ok {
-					if !isAdmin {
-						// 游客可见节点列表与基础指标，但不得暴露任何网络身份信息。
-						// IP 用哨兵值"Hidden"表意；网卡地址/MAC 直接清空，
-						// 早期只改了 IP，游客仍能从 interfaces[].addresses 拿到真实 IP。
-						v.IP = "Hidden"
-						for i := range v.Interfaces {
-							v.Interfaces[i].Addresses = nil
-							v.Interfaces[i].MAC = ""
-						}
-					}
 					// 确保 DB 中的名称同步
 					v.Name = n.Name
 					v.HideID = n.HideID
@@ -665,12 +710,14 @@ func runServer(port string) {
 						v.Arch = n.Arch
 					}
 					v.PendingUpdate = n.PendingUpdate
-					if !isAdmin {
-						v.PendingUpdate = ""
-					}
 					v.Group = n.Group
 					v.Maintenance = n.Maintenance
 					v.AlertMuted = n.AlertMuted
+					// 脱敏放在所有字段赋值之后：早期先脱敏再补 PendingUpdate，
+					// 结果游客仍能看到待更新版本号。
+					if !isAdmin {
+						maskGuestStatus(&v)
+					}
 					res[n.AgentID] = v
 				} else {
 					// 3. 如果缓存没有（新建未连接），构造一个“待机”状态
@@ -691,9 +738,7 @@ func runServer(port string) {
 						AlertMuted:    n.AlertMuted,
 					}
 					if !isAdmin {
-						v.PendingUpdate = ""
-						v.IP = "Hidden"
-						v.Interfaces = nil
+						maskGuestStatus(&v)
 					}
 					res[n.AgentID] = v
 				}
@@ -803,32 +848,39 @@ func runServer(port string) {
 			registerTargetProbeRoutes(auth)
 
 			auth.POST("/settings/create_node", func(c *gin.Context) {
-				name := c.PostForm("name")
+				name := cleanField(c.PostForm("name"), 64)
 				if name == "" {
 					c.JSON(400, gin.H{"status": "error"})
 					return
 				}
 
-				b := make([]byte, 3)
-				rand.Read(b)
-				id := hex.EncodeToString(b)
-
-				db.Create(&Node{AgentID: id, Name: name})
-
-				globalConfig.RLock()
-				serverURL := globalConfig.ServerURL
-				if serverURL == "" {
-					scheme := "http"
-					if c.Request.TLS != nil {
-						scheme = "https"
+				// 新节点一律使用独立凭据：身份由 Token 反查，不再依赖请求体自报的 ID。
+				id := ""
+				nodeToken := ""
+				for i := 0; i < 5; i++ {
+					b := make([]byte, 3)
+					if _, err := rand.Read(b); err != nil {
+						break
 					}
-					serverURL = scheme + "://" + c.Request.Host
+					id = hex.EncodeToString(b)
+					var dup int64
+					db.Model(&Node{}).Where("agent_id = ?", id).Count(&dup)
+					if dup == 0 {
+						break
+					}
 				}
-				token := globalConfig.Token
-				globalConfig.RUnlock()
+				if id == "" {
+					c.JSON(500, gin.H{"error": "生成节点 ID 失败，请重试"})
+					return
+				}
+				nodeToken = randomToken()
+				if err := db.Create(&Node{AgentID: id, Name: name, Token: nodeToken}).Error; err != nil {
+					c.JSON(500, gin.H{"error": "创建节点失败，请重试"})
+					return
+				}
 
 				// 命令内含 uname -m 探测，目标机器自行选择 amd64 / arm64 二进制
-				cmd, err := installCommand(serverURL, token, id)
+				cmd, err := installCommand(panelURL(c), nodeToken, id)
 				if err != nil {
 					c.JSON(400, gin.H{"error": err.Error()})
 					return
@@ -840,6 +892,62 @@ func runServer(port string) {
 					"id":     id,
 					"cmd":    cmd,
 				})
+			})
+
+			// 已有节点重新获取安装命令：返回与当前凭据一致的命令。
+			// 前端不再用全局 Token 在浏览器端拼命令，否则「节点独立凭据」
+			// 永远只存在于后端，重装时又退回共享 Token。
+			auth.GET("/settings/node_install", func(c *gin.Context) {
+				id := cleanField(c.Query("id"), 64)
+				if id == "" {
+					c.JSON(400, gin.H{"error": "缺少节点 ID"})
+					return
+				}
+				var n Node
+				if err := db.Where("agent_id = ?", id).First(&n).Error; err != nil {
+					c.JSON(404, gin.H{"error": "节点不存在"})
+					return
+				}
+				token := n.Token
+				if token == "" {
+					globalConfig.RLock()
+					token = globalConfig.Token
+					globalConfig.RUnlock()
+				}
+				cmd, err := installCommand(panelURL(c), token, id)
+				if err != nil {
+					c.JSON(400, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(200, gin.H{"cmd": cmd, "dedicated": n.Token != ""})
+			})
+
+			// 为历史节点启用独立凭据。
+			// 注意：这会让仍在用全局 Token 的旧 Agent 立刻被拒绝，
+			// 必须用返回的新命令重装 —— 前端会做二次确认。
+			auth.POST("/settings/node_token", func(c *gin.Context) {
+				id := cleanField(c.PostForm("id"), 64)
+				if id == "" {
+					c.JSON(400, gin.H{"error": "缺少节点 ID"})
+					return
+				}
+				var n Node
+				if err := db.Where("agent_id = ?", id).First(&n).Error; err != nil {
+					c.JSON(404, gin.H{"error": "节点不存在"})
+					return
+				}
+				t := randomToken()
+				if err := db.Model(&Node{}).Where("agent_id = ?", id).Update("token", t).Error; err != nil {
+					c.JSON(500, gin.H{"error": "保存失败，请重试"})
+					return
+				}
+				cmd, err := installCommand(panelURL(c), t, id)
+				if err != nil {
+					c.JSON(400, gin.H{"error": err.Error()})
+					return
+				}
+				audit(c, "node_token", id, "为该节点启用独立通信凭据（需用新命令重装 Agent）", true)
+				c.JSON(200, gin.H{"cmd": cmd, "dedicated": true})
 			})
 
 			auth.POST("/settings/token", func(c *gin.Context) {

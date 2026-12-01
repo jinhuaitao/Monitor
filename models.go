@@ -89,11 +89,15 @@ type AppConfig struct {
 }
 
 type Node struct {
-	AgentID       string `gorm:"primaryKey"`
-	Name          string
-	HideID        bool `gorm:"default:true"`
-	SortOrder     int  `gorm:"default:0"`
-	Denied        bool `gorm:"default:false"`
+	AgentID string `gorm:"primaryKey"`
+	Name    string
+	// Token 是节点独立通信凭据。非空时，该节点的心跳必须携带它，
+	// 且身份由 Token 反查得出 —— 请求体里的 agent_id 不再可信。
+	// 空值表示「沿用全局 Token」的历史节点，仅为平滑升级保留。
+	Token         string `gorm:"index"`
+	HideID        bool   `gorm:"default:true"`
+	SortOrder     int    `gorm:"default:0"`
+	Denied        bool   `gorm:"default:false"`
 	CountryCode   string
 	Arch          string    // 客户端 CPU 架构 (amd64/arm64)
 	AgentVersion  string    // 客户端上报的程序版本

@@ -131,8 +131,9 @@ func auditAs(c *gin.Context, username, action, target, detail string, ok bool) {
 		if username == "" {
 			username = currentUser(c)
 		}
-		// 用 RemoteIP 而不是 ClientIP：审计里的来源地址不该被请求头改写
-		entry.IP = cleanField(c.RemoteIP(), 64)
+		// 与登录限流同源：配置了 TRUSTED_PROXIES 时取真实客户端地址，
+		// 否则等价于 RemoteIP（不采信任何代理头）。
+		entry.IP = cleanField(clientIP(c), 64)
 	}
 	entry.Username = cleanField(username, 64)
 
@@ -157,8 +158,10 @@ func audit(c *gin.Context, action, target, detail string, ok bool) {
 // 按 IP 锁定则相反 —— 被挡住的正是发起攻击的那台机器。
 //
 // 另外两个容易写错、写错就形同虚设的点：
-//   - 来源地址必须取 RemoteIP（真实 TCP 对端）。ClientIP 会采信
-//     X-Forwarded-For，而那是请求方随手就能编的，等于没有限流。
+//   - 来源地址不能无条件采信 X-Forwarded-For（请求方随手就能编）。
+//     现在的口径是：只有 TRUSTED_PROXIES 声明了代理地址，gin 才解析 XFF，
+//     否则回落到真实 TCP 对端。这样既挡住伪造，也不会在反代后把所有人
+//     算成同一个来源、一锁锁一片。
 //   - 已经处于锁定中的请求【不再累加计数】。否则攻击者持续请求
 //     就能无限延长锁定窗口，被锁的账号永远解不开。
 
@@ -181,7 +184,7 @@ var loginGuard = struct {
 }{m: make(map[string]*loginAttempt)}
 
 func loginKey(c *gin.Context) string {
-	return cleanField(c.RemoteIP(), 64)
+	return cleanField(clientIP(c), 64)
 }
 
 func loginGuardSize() int {
@@ -1341,6 +1344,7 @@ func runCleanupLoop() {
 			cleanupExpiredAlerts()
 			cleanupExpiredAudit()
 			cleanupExpiredStatusSamples()
+			evictStaleStatusCache()
 			// 每 24 小时压缩一次，避免频繁锁库
 			hourCount++
 			if hourCount%24 == 0 {
@@ -1352,16 +1356,53 @@ func runCleanupLoop() {
 
 // compactDatabase 定期压缩数据库。
 // SQLite 删除行后页面不会自动归还文件系统，长期运行后 db 文件会远大于实际数据量。
-// 完整 VACUUM 会独占锁库，这里用增量 VACUUM：只在配置了 auto_vacuum=INCREMENTAL
-// 的库上生效，对未启用的库无副作用（语句静默返回）。
+//
+// 关键点：auto_vacuum 只对「建表前就设好」的库生效。老库是 NONE 模式，
+// 对它们执行 incremental_vacuum 是彻底的空操作（静默返回 0）——
+// 早期版本每天「压缩」一次，实际一个字节都没回收，日志却看起来很正常。
+// 现在先读实际模式：只有 INCREMENTAL(2) 才做增量回收，否则退化为
+// PRAGMA optimize（更新查询计划统计，成本极低、对老库同样有效）。
 func compactDatabase() {
 	if db == nil {
 		return
 	}
-	// 完全 VACUUM 需要独占访问，放在每日维护里、且只在低活跃时段执行。
-	// 用 VACUUM INTO 生成紧凑副本再原子替换太重，这里用 PRAGMA 方式。
-	var n int
-	db.Raw("PRAGMA incremental_vacuum(1000)").Scan(&n)
+	var mode int
+	if err := db.Raw("PRAGMA auto_vacuum").Scan(&mode).Error; err != nil {
+		log.Printf("[db] 读取 auto_vacuum 失败: %v", err)
+		return
+	}
+	if mode == 2 {
+		var n int
+		db.Raw("PRAGMA incremental_vacuum(1000)").Scan(&n)
+	}
+	db.Exec("PRAGMA optimize")
+}
+
+// evictStaleStatusCache 清理长期未上报的缓存条目。
+//
+// 删除节点时会即时清理，但「直接改库 / 长期失联」的条目会一直留在内存里。
+// 每小时兜底一次：节点已不在库中，或超过 30 天没有心跳，就丢掉这份快照。
+func evictStaleStatusCache() int {
+	if db == nil {
+		return 0
+	}
+	var ids []string
+	db.Model(&Node{}).Where("denied = ?", false).Pluck("agent_id", &ids)
+	alive := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		alive[id] = true
+	}
+	now := time.Now()
+	removed := 0
+	cacheMutex.Lock()
+	for id, s := range statusCache {
+		if !alive[id] || now.Sub(s.LastUpdate) > 30*24*time.Hour {
+			delete(statusCache, id)
+			removed++
+		}
+	}
+	cacheMutex.Unlock()
+	return removed
 }
 
 // cleanupExpiredStatusSamples 在线状态采样保留 90 天（比监控历史长，用于 SLA 统计）

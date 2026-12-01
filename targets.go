@@ -74,6 +74,10 @@ func recordPingSample(agentID, target string, delay int64) {
 // recordPingSampleWith 允许传入事务句柄：心跳的多条写必须同事务提交，
 // 否则进程中途退出会留下「节点已建但历史缺失」等半状态。
 func recordPingSampleWith(tx *gorm.DB, agentID, target string, delay int64) {
+	// 目标地址最终会进 monitor_histories.target 并参与索引/聚合。
+	// 它是 Agent 上报的内容，必须限长：否则一个被篡改的 Agent 可以往库里
+	// 塞任意长度的字符串，把索引和导出一起拖垮。
+	target = cleanField(target, 128)
 	if tx == nil || target == "" || !shouldRecordPing(agentID, target) {
 		return
 	}
@@ -93,7 +97,11 @@ func recordPingSampleWith(tx *gorm.DB, agentID, target string, delay int64) {
 		}
 		targetConsecutiveFails.Lock()
 		targetConsecutiveFails.m[k]++
+		needPrune := len(targetConsecutiveFails.m) > 20000
 		targetConsecutiveFails.Unlock()
+		if needPrune {
+			pruneConsecutiveFails()
+		}
 	}
 }
 
@@ -112,6 +120,38 @@ func clearNodePingState(agentID string) {
 		}
 	}
 	pingSampleAt.Unlock()
+}
+
+// pruneConsecutiveFails 给连续失败计数表兜底。
+//
+// 这张表按 (节点, 目标) 建键，正常删除节点时会清掉；但如果节点是直接改库
+// 或长期失联，键会一直留着。超过上限时按「最近 15 分钟没有真实探测」回收，
+// 计数本身就是内存态，丢掉最多让一次告警晚一个探测周期。
+func pruneConsecutiveFails() {
+	targetConsecutiveFails.Lock()
+	size := len(targetConsecutiveFails.m)
+	targetConsecutiveFails.Unlock()
+	if size <= 20000 {
+		return
+	}
+
+	recent := make(map[string]bool, 1024)
+	now := time.Now()
+	pingSampleAt.Lock()
+	for k, t := range pingSampleAt.m {
+		if now.Sub(t) < 15*time.Minute {
+			recent[k] = true
+		}
+	}
+	pingSampleAt.Unlock()
+
+	targetConsecutiveFails.Lock()
+	for k := range targetConsecutiveFails.m {
+		if !recent[k] {
+			delete(targetConsecutiveFails.m, k)
+		}
+	}
+	targetConsecutiveFails.Unlock()
 }
 
 // TargetHealth 单个目标的健康汇总
@@ -157,6 +197,35 @@ func registerTargetRoutes(api *gin.RouterGroup) {
 		cacheMutex.RUnlock()
 
 		out := make([]TargetHealth, 0, len(targets))
+
+		// 24h 成功率：一次分组查询取回全部目标。
+		// 早期对每个目标各发两条 COUNT，目标一多就是 2N 次全表扫描。
+		since := time.Now().Add(-24 * time.Hour)
+		type cntRow struct {
+			Target string
+			Type   string
+			Count  int64
+		}
+		var cntRows []cntRow
+		db.Model(&MonitorHistory{}).
+			Select("target, type, count(*) as count").
+			Where("type IN ? AND created_at >= ?", []string{"ping", "ping_fail"}, since).
+			Group("target, type").Scan(&cntRows)
+		type sampleStat struct{ ok, fail int64 }
+		stats := make(map[string]*sampleStat, len(cntRows))
+		for _, r := range cntRows {
+			s := stats[r.Target]
+			if s == nil {
+				s = &sampleStat{}
+				stats[r.Target] = s
+			}
+			if r.Type == "ping" {
+				s.ok += r.Count
+			} else {
+				s.fail += r.Count
+			}
+		}
+
 		for _, t := range targets {
 			t = normalizePingTarget(t)
 			h := TargetHealth{
@@ -186,14 +255,12 @@ func registerTargetRoutes(api *gin.RouterGroup) {
 				h.AvgDelay = round1(sum / float64(len(delays)))
 				h.P95Delay = round1(percentile(delays, 95))
 			}
-			// 24h 成功率来自历史
-			since := time.Now().Add(-24 * time.Hour)
-			var okCount, failCount int64
-			db.Model(&MonitorHistory{}).Where("type = ? AND target = ? AND created_at >= ?", "ping", t.Target, since).Count(&okCount)
-			db.Model(&MonitorHistory{}).Where("type = ? AND target = ? AND created_at >= ?", "ping_fail", t.Target, since).Count(&failCount)
-			h.Samples = int(okCount + failCount)
-			if h.Samples > 0 {
-				h.SuccessRate = round1(float64(okCount) * 100 / float64(h.Samples))
+			// 24h 成功率来自上面那次分组查询
+			if s := stats[t.Target]; s != nil {
+				h.Samples = int(s.ok + s.fail)
+				if h.Samples > 0 {
+					h.SuccessRate = round1(float64(s.ok) * 100 / float64(h.Samples))
+				}
 			}
 			out = append(out, h)
 		}

@@ -134,6 +134,95 @@ func checkPwdUpgrade(password, stored string) (bool, bool) {
 	return true, true
 }
 
+// clientIP 返回真实客户端地址。
+//
+// 只有在 TRUSTED_PROXIES 声明了代理地址时，gin 才会采信 X-Forwarded-For；
+// 否则等价于 RemoteIP（真实 TCP 对端），与旧行为一致。
+// 登录限流与审计都必须走这里 —— 用 RemoteIP 会把反代后的所有人算成同一个来源。
+func clientIP(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	if ip := c.ClientIP(); ip != "" {
+		return ip
+	}
+	return c.RemoteIP()
+}
+
+// ================= Agent 身份 =================
+
+// agentNodeByToken 用「节点独立凭据」反查节点。
+//
+// 早期所有节点共用同一个全局 Token，而 agent_id 由请求体自报 —— 任何一个
+// 被拿下的节点都能冒充任意其他节点、伪造数据、创建幽灵节点。现在新节点
+// 安装时各自持有一份独立 Token，身份由 Token 反查得出，不再听信请求体。
+func agentNodeByToken(token string) *Node {
+	if token == "" || db == nil {
+		return nil
+	}
+	var n Node
+	if err := db.Where("token = ?", token).First(&n).Error; err != nil {
+		return nil
+	}
+	return &n
+}
+
+// authorizeReport 判定一次心跳的身份，返回应采信的 agent_id。
+//
+// 三条路径：
+//  1. Token 命中某个节点的独立凭据 → 身份即该节点，请求体里的 ID 必须一致；
+//  2. Token 等于全局 Token → 历史兼容路径，沿用请求体 ID，但【禁止】冒用
+//     已经启用独立凭据的节点（否则老 Token 会成为绕过新机制的万能钥匙）；
+//  3. 其余一律 401。
+//
+// 状态码由调用方直接回写，便于测试与日志定位。
+func authorizeReport(clientToken, bodyID string) (string, *Node, int) {
+	if clientToken == "" {
+		return "", nil, http.StatusUnauthorized
+	}
+	if n := agentNodeByToken(clientToken); n != nil {
+		if bodyID != "" && bodyID != n.AgentID {
+			return "", nil, http.StatusForbidden
+		}
+		return n.AgentID, n, http.StatusOK
+	}
+
+	globalConfig.RLock()
+	global := globalConfig.Token
+	globalConfig.RUnlock()
+	if !tokenEqual(clientToken, global) {
+		return "", nil, http.StatusUnauthorized
+	}
+
+	// 全局 Token 不再允许「空 ID 建节点」：空主键会污染 nodes 表
+	if bodyID == "" {
+		return "", nil, http.StatusBadRequest
+	}
+	var n Node
+	if db != nil && db.Where("agent_id = ?", bodyID).First(&n).Error == nil && n.Token != "" {
+		return "", nil, http.StatusForbidden
+	}
+	return bodyID, nil, http.StatusOK
+}
+
+// maskGuestStatus 收敛游客可见字段。
+//
+// 只改 IP 是不够的：ping_results 的键就是监控目标地址（内网域名/IP 很常见），
+// 分区设备名、主机名、内核版本同样是可被用来定位资产的信息。
+// 游客页只需要「节点名 + 资源水位 + 在线状态」，其余一律清空。
+// Group 保留：它只是管理员自定义的分类标签，游客页用它做分组展示。
+func maskGuestStatus(s *SystemStatus) {
+	s.IP = "Hidden"
+	s.Hostname = ""
+	s.Kernel = ""
+	s.OSRelease = ""
+	s.Partitions = nil
+	s.Interfaces = nil
+	s.PingResults = nil
+	s.TCPStats = nil
+	s.PendingUpdate = ""
+}
+
 // cleanField 剔除控制字符并截断到指定长度
 func cleanField(v string, max int) string {
 	v = strings.Map(func(r rune) rune {

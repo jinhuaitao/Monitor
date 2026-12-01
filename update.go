@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -293,6 +294,24 @@ func withProxy(rawURL string) string {
 
 var ghClient = &http.Client{Timeout: 30 * time.Second}
 
+// ghDownloadClient 专门用于下载二进制。
+//
+// ghClient 的 30 秒是「整个请求」的总超时，对几十 MB 的更新包来说太短：
+// 在慢链路或加速镜像上，body 还没读完就会 context deadline exceeded，
+// 表现为后台同步永远失败、自更新永远卡在「下载中」。
+// 这里只约束连接与响应头，整体给 10 分钟，并把超时拆到 Transport 上。
+var ghDownloadClient = &http.Client{
+	Timeout: 10 * time.Minute,
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ExpectContinueTimeout: 5 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+	},
+}
+
 func ghGet(rawURL string) (*http.Response, error) {
 	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
@@ -301,6 +320,16 @@ func ghGet(rawURL string) (*http.Response, error) {
 	req.Header.Set("User-Agent", "HubMonitor-Updater")
 	req.Header.Set("Accept", "*/*")
 	return ghClient.Do(req)
+}
+
+func ghDownload(rawURL string) (*http.Response, error) {
+	req, err := http.NewRequest("GET", rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "HubMonitor-Updater")
+	req.Header.Set("Accept", "*/*")
+	return ghDownloadClient.Do(req)
 }
 
 func ghGetText(rawURL string) string {
@@ -583,7 +612,7 @@ func downloadAsset(a *ReleaseAsset, dest string) error {
 }
 
 func tryDownload(url, dest, wantSHA string) error {
-	resp, err := ghGet(url)
+	resp, err := ghDownload(url)
 	if err != nil {
 		return err
 	}
@@ -730,10 +759,13 @@ func buildRestartLine(target, fallbackService string) string {
 // 再替换二进制并拉起服务，避免新旧实例抢占监听端口。
 func applyUpdateAndRestart(newPath, target, serviceName string) error {
 	wd, _ := os.Getwd()
+	// 只做 mv，不再先 rm：
+	// 新文件与目标是同目录，rename 本身是原子的，运行中的旧进程会继续持有
+	// 已删除的 inode 直到退出。先 rm 再 mv 反而制造了一段「二进制不存在」的
+	// 窗口 —— 如果此时 mv 失败（磁盘满、权限变更），服务就再也起不来了。
 	script := "#!/bin/sh\n" +
 		"sleep 3\n" +
-		"rm -f " + shellQuote(target) + "\n" +
-		"mv " + shellQuote(newPath) + " " + shellQuote(target) + "\n" +
+		"mv -f " + shellQuote(newPath) + " " + shellQuote(target) + "\n" +
 		"chmod 755 " + shellQuote(target) + "\n" +
 		"cd " + shellQuote(wd) + "\n" +
 		buildRestartLine(target, serviceName) + "\n" +

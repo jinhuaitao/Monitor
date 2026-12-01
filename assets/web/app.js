@@ -69,6 +69,25 @@ function installCmd(id,server,token){
   return CFG.installTmpl.split('__SERVER__').join(shEscape(s)).split('__TOKEN__').join(shEscape(token||CFG.token)).split('__ID__').join(shEscape(id))
 }
 function copy(txt){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(txt).then(function(){toast('📋 已复制到剪贴板','ok')},function(){fallbackCopy(txt)})}else fallbackCopy(txt)}
+/* 安装命令一律由服务端生成：
+   新节点各自持有独立 Token，前端再用 CFG.token 拼命令会把它退回共享凭据，
+   节点独立凭据就永远只是后端摆设。旧节点没有独立凭据时，后端会自动回退全局 Token。 */
+function copyNodeCmd(id){
+  fetch('/api/settings/node_install?id='+encodeURIComponent(id),{credentials:'same-origin'})
+    .then(checkJSON)
+    .then(function(d){if(d&&d.cmd)copy(d.cmd);else toast('获取安装命令失败','err')})
+    .catch(function(e){toast(e&&e.message?e.message:'获取安装命令失败','err')});
+}
+/* 为历史节点启用独立凭据：会让仍在用全局 Token 的 Agent 立刻被拒绝，
+   因此必须二次确认，并直接把新安装命令复制到剪贴板。 */
+function enableNodeToken(id){
+  askConfirm('启用独立凭据','该节点将改用自己的 Token 鉴权：现有 Agent 会立即被拒绝，必须用新命令重装才能恢复上报。',function(){
+    post('/api/settings/node_token',{id:id}).then(checkJSON).then(function(d){
+      if(d&&d.cmd)copy(d.cmd);
+      toast('已启用独立凭据，请用新命令重装 Agent','ok');
+    }).catch(function(e){toast(e&&e.message?e.message:'操作失败','err')});
+  });
+}
 function fallbackCopy(txt){var t=document.createElement('textarea');t.value=txt;t.style.position='fixed';t.style.left='-9999px';document.body.appendChild(t);t.focus();t.select();try{document.execCommand('copy');toast('📋 已复制','ok')}catch(e){toast('复制失败','err')}document.body.removeChild(t)}
 function statusBadge(on){return on?'<span class="badge ok"><i></i>在线</span>':'<span class="badge err"><i></i>离线</span>'}
 function levelBadge(lv){var m={critical:'严重',warning:'警告',info:'恢复'};var k=(lv==='critical'||lv==='warning')?lv:'info';return '<span class="badge '+k+'"><i></i>'+m[lv]+'</span>'}
@@ -490,7 +509,7 @@ function openDetail(id){
     html+='<div class="divider"></div><div class="section-title">管理操作</div><div class="card"><div class="card-body">'+
       '<div class="field-row"><div class="field-row-main">维护模式<small>期间不触发任何告警</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="dMaint" '+(s.maintenance?'checked':'')+' onchange="toggleMeta(\''+esc(id)+'\',\'maintenance\',this.checked)"><span class="track"></span></label></div></div>'+
       '<div class="field-row"><div class="field-row-main">静音告警<small>节点仍正常显示与统计</small></div><div class="field-row-ctl"><label class="switch"><input type="checkbox" id="dMute" '+(s.alert_muted?'checked':'')+' onchange="toggleMeta(\''+esc(id)+'\',\'alert_muted\',this.checked)"><span class="track"></span></label></div></div>'+
-      '<div class="field-row"><div class="field-row-main">安装命令<small>自动识别 amd64 / arm64</small></div><div class="field-row-ctl"><button class="btn btn-sm" onclick="copy(installCmd(\''+escJs(id)+'\'))">📋 复制</button></div></div>'+
+      '<div class="field-row"><div class="field-row-main">安装命令<small>自动识别 amd64 / arm64</small></div><div class="field-row-ctl" style="display:flex;gap:6px"><button class="btn btn-sm" onclick="copyNodeCmd(\''+escJs(id)+'\')">📋 复制</button><button class="btn btn-sm" onclick="enableNodeToken(\''+escJs(id)+'\')" title="为该节点生成独立 Token（需用新命令重装）">独立凭据</button></div></div>'+
       '</div></div>';
   }
   $('detailBody').innerHTML=html;
@@ -1296,7 +1315,7 @@ function renderSettingsNodes(){
         '<button class="btn btn-xs" onclick="editNodeDialog(\''+escJs(id)+'\')">编辑</button>'+
         '<button class="btn btn-xs'+(s.maintenance?' btn-warning':'')+'" onclick="toggleMeta(\''+escJs(id)+'\',\'maintenance\','+(!s.maintenance)+')">'+(s.maintenance?'解除维护':'维护')+'</button>'+
         '<button class="btn btn-xs'+(s.alert_muted?' btn-warning':'')+'" onclick="toggleMeta(\''+escJs(id)+'\',\'alert_muted\','+(!s.alert_muted)+')">'+(s.alert_muted?'取消静音':'静音')+'</button>'+
-        '<button class="btn btn-xs" onclick="copy(installCmd(\''+escJs(id)+'\'))" title="复制安装命令">安装命令</button>'+
+        '<button class="btn btn-xs" onclick="copyNodeCmd(\''+escJs(id)+'\')" title="复制安装命令">安装命令</button>'+
         '<button class="btn btn-xs btn-danger" onclick="delNode(\''+escJs(id)+'\')">删除</button>'+
       '</div></td></tr>';
   }).join(''):'<tr><td colspan="6" class="empty"><div class="ic">🖥️</div><div class="t">'+(Object.keys(S.nodes).length?'没有匹配的节点':'暂无节点')+'</div><div class="s">'+(Object.keys(S.nodes).length?'调整搜索或筛选条件':'前往「接入节点」获取安装命令')+'</div></td></tr>';

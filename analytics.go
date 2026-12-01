@@ -10,10 +10,15 @@ package main
 //   ② SLA 可用率：基于逐分钟的在线状态采样，计算 24h / 7d / 30d 可用率
 //
 // 采样粒度刻意定为 1 分钟：既足够画趋势，又不会让 monitor_histories 无限膨胀。
+//
+// 两条查询都刻意把聚合下推到 SQLite：
+// 早期实现是「Limit(200000) 读进内存再在 Go 里分桶」，单次请求就可能吃掉
+// 几十 MB 内存；而 /history/overview 对游客开放，等于给了匿名请求一个
+// 现成的内存放大入口。SQL 侧 GROUP BY 只返回「分钟数」行，代价与节点数无关。
 
 import (
-	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,9 +45,81 @@ type historyBucket struct {
 	Ping   float64 `json:"ping"`
 }
 
-type bucketAcc struct {
-	cpu, mem, disk, netIn, netOut, ping float64
-	nCPU, nMem, nDisk, nNet, nPing      int
+// overviewCache 吸收匿名轮询。
+// 5 秒窗口足以挡住「反复刷新打满 CPU」的用法，又不影响曲线观感。
+var overviewCache struct {
+	sync.Mutex
+	at      time.Time
+	minutes int
+	items   []historyBucket
+}
+
+func overviewBuckets(minutes int) []historyBucket {
+	overviewCache.Lock()
+	if overviewCache.items != nil && overviewCache.minutes == minutes &&
+		time.Since(overviewCache.at) < 5*time.Second {
+		items := overviewCache.items
+		overviewCache.Unlock()
+		return items
+	}
+	overviewCache.Unlock()
+
+	since := time.Now().Add(-time.Duration(minutes) * time.Minute)
+	type row struct {
+		Bucket int64
+		CPU    *float64
+		Mem    *float64
+		Disk   *float64
+		NetIn  *float64
+		NetOut *float64
+		Ping   *float64
+	}
+	var rows []row
+	// 分钟桶按 UTC epoch 对齐：strftime('%s') 会把带时区的时间戳统一换算成 epoch，
+	// 不同时区的节点数据因此落在同一个桶里。
+	db.Raw(`
+		SELECT CAST(strftime('%s', created_at) AS INTEGER) / 60 * 60 AS bucket,
+		       AVG(CASE WHEN type = 'cpu'     THEN value END) AS cpu,
+		       AVG(CASE WHEN type = 'mem'     THEN value END) AS mem,
+		       AVG(CASE WHEN type = 'disk'    THEN value END) AS disk,
+		       AVG(CASE WHEN type = 'net_in'  THEN value END) AS net_in,
+		       AVG(CASE WHEN type = 'net_out' THEN value END) AS net_out,
+		       AVG(CASE WHEN type = 'ping'    THEN value END) AS ping
+		FROM monitor_histories
+		WHERE created_at >= ?
+		GROUP BY bucket
+		ORDER BY bucket`, since).Scan(&rows)
+
+	out := make([]historyBucket, 0, len(rows))
+	for _, r := range rows {
+		b := historyBucket{TS: r.Bucket, Time: time.Unix(r.Bucket, 0).Format("15:04")}
+		if r.CPU != nil {
+			b.CPU = round1(*r.CPU)
+		}
+		if r.Mem != nil {
+			b.Mem = round1(*r.Mem)
+		}
+		if r.Disk != nil {
+			b.Disk = round1(*r.Disk)
+		}
+		if r.NetIn != nil {
+			b.NetIn = *r.NetIn
+		}
+		if r.NetOut != nil {
+			b.NetOut = *r.NetOut
+		}
+		if r.Ping != nil {
+			b.Ping = round1(*r.Ping)
+		}
+		out = append(out, b)
+	}
+
+	overviewCache.Lock()
+	overviewCache.at = time.Now()
+	overviewCache.minutes = minutes
+	overviewCache.items = out
+	overviewCache.Unlock()
+	return out
 }
 
 func registerAnalyticsRoutes(api *gin.RouterGroup) {
@@ -54,89 +131,63 @@ func registerAnalyticsRoutes(api *gin.RouterGroup) {
 				minutes = n
 			}
 		}
-		since := time.Now().Add(-time.Duration(minutes) * time.Minute)
-		var rows []MonitorHistory
-		db.Where("created_at >= ?", since).Limit(200000).Find(&rows)
-
-		acc := make(map[int64]*bucketAcc)
-		for _, r := range rows {
-			b := r.CreatedAt.Unix() / 60 * 60
-			a := acc[b]
-			if a == nil {
-				a = &bucketAcc{}
-				acc[b] = a
-			}
-			switch r.Type {
-			case "cpu":
-				a.cpu += r.Value
-				a.nCPU++
-			case "mem":
-				a.mem += r.Value
-				a.nMem++
-			case "disk":
-				a.disk += r.Value
-				a.nDisk++
-			case "net_in":
-				a.netIn += r.Value
-				a.nNet++
-			case "net_out":
-				a.netOut += r.Value
-				a.nNet++
-			case "ping":
-				a.ping += r.Value
-				a.nPing++
-			}
-		}
-		keys := make([]int64, 0, len(acc))
-		for k := range acc {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-		out := make([]historyBucket, 0, len(keys))
-		for _, k := range keys {
-			a := acc[k]
-			b := historyBucket{TS: k, Time: time.Unix(k, 0).Format("15:04")}
-			if a.nCPU > 0 {
-				b.CPU = round1(a.cpu / float64(a.nCPU))
-			}
-			if a.nMem > 0 {
-				b.Mem = round1(a.mem / float64(a.nMem))
-			}
-			if a.nDisk > 0 {
-				b.Disk = round1(a.disk / float64(a.nDisk))
-			}
-			if a.nNet > 0 {
-				b.NetIn = a.netIn / float64(a.nNet)
-				b.NetOut = a.netOut / float64(a.nNet)
-			}
-			if a.nPing > 0 {
-				b.Ping = round1(a.ping / float64(a.nPing))
-			}
-			out = append(out, b)
-		}
-		c.JSON(200, gin.H{"items": out, "count": len(out), "minutes": minutes})
+		items := overviewBuckets(minutes)
+		c.JSON(200, gin.H{"items": items, "count": len(items), "minutes": minutes})
 	})
 
-	// SLA 可用率：在线时长 / 总采样时长
+	// SLA 可用率：在线采样数 / 总采样数
 	api.GET("/sla", func(c *gin.Context) {
+		var nodes []Node
+		db.Model(&Node{}).Where("denied = ?", false).
+			Select("agent_id", "name").Find(&nodes)
+
 		res := gin.H{}
-		var ids []string
-		db.Model(&Node{}).Where("denied = ?", false).Pluck("agent_id", &ids)
 		for _, h := range []int{24, 168, 720} {
 			key := "h" + strconv.Itoa(h)
-			items := make([]gin.H, 0, len(ids))
+
+			// 一次查询取回全部节点：早期对每个节点各拉一次全量样本，
+			// 100 个节点 × 3 个区间 = 300 次扫描，节点越多越接近全表遍历。
+			type row struct {
+				AgentID string
+				Total   int64
+				Online  int64
+			}
+			var rows []row
+			db.Raw(`SELECT agent_id, COUNT(*) AS total,
+			               SUM(CASE WHEN online THEN 1 ELSE 0 END) AS online
+			        FROM node_status_samples
+			        WHERE created_at >= ?
+			        GROUP BY agent_id`,
+				time.Now().Add(-time.Duration(h)*time.Hour)).Scan(&rows)
+
+			byID := make(map[string]row, len(rows))
 			var totalOnline, totalSamples int64
-			for _, id := range ids {
-				pct, samples := slaOf(id, h)
-				items = append(items, gin.H{"agent_id": id, "name": nodeNameOf(id), "sla": pct, "samples": samples})
-				totalOnline += int64(float64(samples) * pct / 100)
-				totalSamples += int64(samples)
+			for _, r := range rows {
+				byID[r.AgentID] = r
+				totalOnline += r.Online
+				totalSamples += r.Total
+			}
+
+			items := make([]gin.H, 0, len(nodes))
+			for _, n := range nodes {
+				r := byID[n.AgentID]
+				pct := 0.0
+				if r.Total > 0 {
+					pct = round1(float64(r.Online) * 100 / float64(r.Total))
+				}
+				name := n.Name
+				if name == "" {
+					name = n.AgentID
+				}
+				items = append(items, gin.H{
+					"agent_id": n.AgentID, "name": name, "sla": pct, "samples": r.Total,
+				})
 			}
 			overall := 0.0
 			if totalSamples > 0 {
-				overall = float64(totalOnline) * 100 / float64(totalSamples)
+				overall = round1(float64(totalOnline) * 100 / float64(totalSamples))
 			}
-			res[key] = gin.H{"overall": round1(overall), "nodes": items}
+			res[key] = gin.H{"overall": overall, "nodes": items}
 		}
 		c.JSON(200, res)
 	})
@@ -214,31 +265,6 @@ func registerAnalyticsRoutes(api *gin.RouterGroup) {
 			"buckets":        out,
 		})
 	})
-}
-
-// slaOf 计算单节点在最近 hours 小时的可用率
-func slaOf(agentID string, hours int) (float64, int) {
-	since := time.Now().Add(-time.Duration(hours) * time.Hour)
-	var rows []NodeStatusSample
-	db.Where("agent_id = ? AND created_at >= ?", agentID, since).Limit(100000).Find(&rows)
-	if len(rows) == 0 {
-		return 0, 0
-	}
-	online := 0
-	for _, r := range rows {
-		if r.Online {
-			online++
-		}
-	}
-	return float64(online) * 100 / float64(len(rows)), len(rows)
-}
-
-func nodeNameOf(id string) string {
-	var n Node
-	if db != nil && db.Where("agent_id = ?", id).First(&n).Error == nil {
-		return n.Name
-	}
-	return id
 }
 
 // sampleOnlineStatus 每分钟记录一次节点的在线状态。

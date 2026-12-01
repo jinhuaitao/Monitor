@@ -11,6 +11,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -124,7 +125,25 @@ func registerDiagnosticRoutes(auth *gin.RouterGroup) {
 			add("运行环境", "ok", runtime.GOOS+"/"+runtime.GOARCH, "面板自更新可用")
 		}
 
-		// 7. 数据保留策略：过长会撑爆磁盘
+		// 7. 反向代理识别：面板挂在 Nginx/Caddy 后面却没声明可信代理时，
+		// 所有请求的来源都是代理地址 —— 登录限流会「一人失败、全员锁定」，
+		// 审计日志也失去追溯价值。这里直接给出可执行的提示。
+		proxies := trustedProxies()
+		remote := c.RemoteIP()
+		if len(proxies) == 0 {
+			if ip := net.ParseIP(remote); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
+				add("反向代理", "warn",
+					fmt.Sprintf("未声明可信代理（当前来源 %s）", remote),
+					"若前面有 Nginx/Caddy，请设置 TRUSTED_PROXIES=代理地址；否则登录限流与审计会把所有访问算成同一个 IP")
+			} else {
+				add("反向代理", "ok", "按 TCP 对端识别来源", "直连部署无需配置 TRUSTED_PROXIES")
+			}
+		} else {
+			add("反向代理", "ok", fmt.Sprintf("已信任 %d 个代理地址", len(proxies)),
+				"仅这些地址的 X-Forwarded-For 会被采信，其余请求仍按 TCP 对端识别")
+		}
+
+		// 8. 数据保留策略：过长会撑爆磁盘
 		globalConfig.RLock()
 		keepHours := globalConfig.HistoryKeepHours
 		globalConfig.RUnlock()

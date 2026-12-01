@@ -8,7 +8,23 @@ import (
 	"strings"
 )
 
+func printVersion() {
+	fmt.Printf("Hub Monitor %s\ncommit: %s\nbuilt:  %s\nplatform: %s/%s\n",
+		displayVersion(), BuildCommit, BuildTime, runtime.GOOS, runtime.GOARCH)
+}
+
 func main() {
+	// -v / --version 必须在 flag.Parse 之前处理：flag 包遇到未注册的 -v
+	// 会直接打印用法并 os.Exit(2)，写在 mode 分支里的 "-v" 永远走不到。
+	// 只看第一个参数：否则 `-token -v` 这类取值会被误判成版本请求。
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-v", "--version", "-version":
+			printVersion()
+			return
+		}
+	}
+
 	mode := flag.String("mode", "server", "Mode")
 	port := flag.String("port", "8080", "Port")
 	sAddr := flag.String("server", "http://localhost:8080", "Agent Server")
@@ -29,9 +45,8 @@ func main() {
 		runAgent(*sAddr, *tkn, *aid)
 	} else if *mode == "install" {
 		installAgent(*sAddr, *tkn, *aid)
-	} else if *mode == "version" || *mode == "-v" {
-		fmt.Printf("Hub Monitor %s\ncommit: %s\nbuilt:  %s\nplatform: %s/%s\n",
-			displayVersion(), BuildCommit, BuildTime, runtime.GOOS, runtime.GOARCH)
+	} else if *mode == "version" {
+		printVersion()
 	} else {
 		runServer(*port)
 	}

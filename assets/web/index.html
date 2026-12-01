@@ -13,7 +13,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Hub Monitor">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<!-- 不引用 Google Fonts：内网/离线部署下它会阻塞首屏渲染数秒。
+     字体栈已包含系统 UI 字体（PingFang SC / Microsoft YaHei / Segoe UI），
+     视觉差异极小，但换来了「单文件二进制、断网可用」的一致性。 -->
 <script src="/assets/chart.js"></script>
 <link rel="stylesheet" href="/assets/app.css">
 </head>

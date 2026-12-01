@@ -78,6 +78,11 @@ func removeAgentEnv() {
 
 func installSystemd(binPath, server, token, id string) {
 	fmt.Println("-> 检测到 Systemd 系统")
+	// 刻意不设置 User=：Agent 的自更新要以自身权限替换二进制并调用
+	// systemctl restart，卸载时要删除服务文件；降权到普通用户会让这两个
+	// 核心能力直接失效（需要额外的 root helper，收益与复杂度不成正比）。
+	// 因此这里只收紧「凭据不落服务文件」这一条：Token 走 0600 的环境文件，
+	// 服务文件本身 0644 且不含任何秘密。详见 README「权限说明」。
 	if err := writeAgentEnv(token); err != nil {
 		fmt.Println("❌ 写入凭据文件失败（需要 root 权限）:", err)
 		return
