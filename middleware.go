@@ -8,11 +8,13 @@ package main
 
 import (
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 )
 
@@ -42,6 +44,78 @@ func trustedProxies() []string {
 		return nil
 	}
 	return out
+}
+
+// peerIsTrusted 判断直连对端是否落在 TRUSTED_PROXIES 里。
+//
+// gin 内部也维护了同样的名单（用于 ClientIP），但这里需要自己判一次：
+// 「是否采信 X-Forwarded-Proto」必须和对端身份绑定，否则任何直连客户端
+// 都能靠伪造一个头，把明文请求伪装成 HTTPS，骗到带 Secure 的 Cookie。
+func peerIsTrusted(remoteIP string) bool {
+	ip := net.ParseIP(strings.TrimSpace(remoteIP))
+	if ip == nil {
+		return false
+	}
+	for _, p := range trustedProxies() {
+		if strings.Contains(p, "/") {
+			if _, cidr, err := net.ParseCIDR(p); err == nil && cidr.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if pip := net.ParseIP(p); pip != nil && pip.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// isHTTPSRequest 判断这一次请求是否经由 HTTPS 到达。
+//
+// 为什么不能只在启动时按 ServerURL 前缀算一次：面板默认不填公网地址，
+// 而生产部署几乎必然由 Nginx / Caddy 终结 TLS —— 此时 ServerURL 是空的，
+// 「是否 HTTPS」只有每个请求自己知道。早期实现因此给所有会话都省掉了
+// Secure 标记，Cookie 可以经明文链路被截获。
+//
+// 采信顺序：TLS 握手状态（最可靠）> 可信代理的 X-Forwarded-Proto（仅当
+// 对端在 TRUSTED_PROXIES 内）> 其余一律按 HTTP 处理。
+func isHTTPSRequest(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	if c.Request != nil && c.Request.TLS != nil {
+		return true
+	}
+	if !peerIsTrusted(c.RemoteIP()) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
+}
+
+// sessionSecurity 按请求决定会话 Cookie 的属性。
+//
+// 会话在中间件链里是「请求级对象」，每次 Save 都会读它自己的 Options，
+// 因此在请求进来时覆写一次，就能让同一份 cookie store 在 HTTPS 与 HTTP
+// 两种链路上各自正确 —— 启动时设一次全局值做不到这一点。
+//
+// 用 c.Get 而不是 sessions.Default：后者是 MustGet，一旦中间件顺序被改动
+// （比如有人把 sessionSecurity 提到 sessions.Sessions 前面），每个请求都会
+// panic 成 500，而这里最多只是少设一个属性。
+func sessionSecurity() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if v, ok := c.Get(sessions.DefaultKey); ok {
+			if s, ok := v.(sessions.Session); ok && s != nil {
+				s.Options(sessions.Options{
+					Path:     "/",
+					MaxAge:   3600 * 24,
+					HttpOnly: true,
+					Secure:   isHTTPSRequest(c),
+					SameSite: http.SameSiteStrictMode,
+				})
+			}
+		}
+		c.Next()
+	}
 }
 
 // accessLogger 替代 gin.Default() 自带的 Logger。

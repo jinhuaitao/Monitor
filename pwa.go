@@ -79,9 +79,6 @@ const PRECACHE = [
   '/icons/favicon.svg'
 ];
 
-// 第三方 CDN（图表库 / 字体）：跨域响应为 opaque，只能整体存取
-const CDN_HOSTS = ['cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'];
-
 self.addEventListener('install', function (e) {
   e.waitUntil((async function () {
     const cache = await caches.open(CACHE);
@@ -135,9 +132,13 @@ self.addEventListener('fetch', function (event) {
   }
 
   // ③ 静态资源：缓存优先 + 后台静默更新（stale-while-revalidate）
+  //
+  // 只处理同源资源。图表库与字体都已随二进制内嵌（见 ui.go 的 go:embed），
+  // 不再有任何第三方 CDN 依赖 —— 早期那份 CDN 白名单留着只会让人误以为
+  // 页面还会外联，也让 SW 多背一段永远不会命中的分支。
   const sameOriginStatic = url.origin === self.location.origin &&
     /^\/(icons\/|manifest\.webmanifest|offline\.html|favicon\.ico)/.test(url.pathname);
-  if (sameOriginStatic || CDN_HOSTS.indexOf(url.hostname) >= 0) {
+  if (sameOriginStatic) {
     event.respondWith((async function () {
       const cache = await caches.open(CACHE);
       const hit = await cache.match(req);

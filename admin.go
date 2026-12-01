@@ -1257,8 +1257,12 @@ func inspectBackup(path string) (string, error) {
 	}
 	defer sqlDB.Close()
 
+	// 用 quick_check 而不是 integrity_check：后者会连索引与唯一性一起逐页校验，
+	// 大库上能跑几十秒，而这个调用发生在 HTTP 请求里 —— 期间既占着读事务，
+	// 又把备份请求本身挂到超时。quick_check 仍能发现页级损坏，够用于「备份
+	// 是否可用」这个判断；真要深度体检，应当在停机窗口里单独做。
 	var integrity string
-	if err := tdb.Raw("PRAGMA integrity_check").Scan(&integrity).Error; err != nil {
+	if err := tdb.Raw("PRAGMA quick_check").Scan(&integrity).Error; err != nil {
 		return "", err
 	}
 	if !strings.EqualFold(strings.TrimSpace(integrity), "ok") {

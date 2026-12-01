@@ -139,31 +139,11 @@ func registerEventRoutes(auth *gin.RouterGroup) {
 			return
 		}
 		count := 0
-		alertStates.Lock()
 		if req.All {
-			for k := range alertStates.m {
-				alertStates.m[k].active = false
-				count++
-			}
+			count = clearAllAlertStates()
 		} else {
-			for _, id := range req.IDs {
-				id = cleanField(id, 64)
-				if id == "" {
-					continue
-				}
-				kinds := []string{req.Kind}
-				if req.Kind == "" || req.Kind == "all" {
-					kinds = []string{"offline", "cpu", "mem", "disk"}
-				}
-				for _, kind := range kinds {
-					if e := alertStates.m[alertStateKey(id, kind)]; e != nil {
-						e.active = false
-						count++
-					}
-				}
-			}
+			count = clearAlertStates(req.IDs, req.Kind)
 		}
-		alertStates.Unlock()
 
 		audit(c, "alert_ack", "", "批量确认告警，清除 "+itoa(count)+" 条状态", true)
 		c.JSON(200, gin.H{"count": count})

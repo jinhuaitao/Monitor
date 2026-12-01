@@ -38,6 +38,37 @@ import (
 // 同时被告警引擎与系统信息统计复用，避免两处各写一个魔数导致口径不一致。
 const onlineWindow = 30 * time.Second
 
+// offlineGrace 返回「把最后在线时间往前推多少才算确定离线」。
+//
+// 取在线窗口与离线判定阈值中较大的那个再加 1 秒：保证面板（按 onlineWindow
+// 判定）与告警引擎（按 AlertOfflineSec 判定）在同一时刻都认为节点已离线。
+func offlineGrace() time.Duration {
+	globalConfig.RLock()
+	sec := globalConfig.AlertOfflineSec
+	globalConfig.RUnlock()
+	d := time.Duration(sec) * time.Second
+	if d < onlineWindow {
+		d = onlineWindow
+	}
+	return d + time.Second
+}
+
+// markNodeShutdown 处理 Agent 的退出心跳（收到 SIGTERM 后上报的最后一条）。
+//
+// 这条报文只有 agent_id 与 os 两个字段。若照常覆盖缓存，节点会在离线判定
+// 窗口内继续显示「在线」，同时 CPU / 内存 / 磁盘 / 网卡被清成 0 —— 面板上
+// 出现一台「活着但全零」的机器；若照常写库，还会多出一条全零采样。
+// 因此这里保留上一次的指标，只把最后在线时间推到判定阈值之外。
+func markNodeShutdown(agentID string) {
+	cacheMutex.Lock()
+	s := statusCache[agentID]
+	s.AgentID = agentID
+	s.OS = "shutting-down"
+	s.LastUpdate = time.Now().Add(-offlineGrace())
+	statusCache[agentID] = s
+	cacheMutex.Unlock()
+}
+
 // alertClient 带超时的 HTTP 客户端。
 // 原实现直接用 http.Post / http.PostForm（默认客户端无超时），
 // 一个挂住的 webhook 地址能把告警循环永久堵死。
@@ -181,6 +212,63 @@ func clearNodeAlertState(agentID string) {
 		}
 	}
 	alertStates.Unlock()
+}
+
+// alertKindMatches 判断某条状态 key 是否属于要确认的告警类型。
+//
+// kind 为空或 "all" 表示该节点的全部类型；否则按「基础类型」比较 ——
+// 目标告警的 key 是 "@8.8.8.8@target"，用等号直接比会永远匹配不上，
+// 这正是早期「全部确认」清不掉目标告警的原因。
+func alertKindMatches(key, kind string) bool {
+	if kind == "" || kind == "all" {
+		return true
+	}
+	return key == kind || baseAlertKind(key) == kind
+}
+
+// clearAlertStates 把指定节点（可多个）的告警状态置为「已确认」。
+//
+// 按 agentID 前缀遍历整张状态表，而不是拿一份写死的类型清单去拼 key：
+// 后者每新增一类告警（load、目标告警…）就会漏掉一次，且漏掉时毫无征兆 ——
+// 界面上「全部确认」点了没反应，运维只能一条条点。
+func clearAlertStates(ids []string, kind string) int {
+	count := 0
+	alertStates.Lock()
+	for _, id := range ids {
+		id = cleanField(id, 64)
+		if id == "" {
+			continue
+		}
+		prefix := id + "|"
+		for key, e := range alertStates.m {
+			if !strings.HasPrefix(key, prefix) {
+				continue
+			}
+			if !alertKindMatches(strings.TrimPrefix(key, prefix), kind) {
+				continue
+			}
+			if e.active {
+				e.active = false
+				count++
+			}
+		}
+	}
+	alertStates.Unlock()
+	return count
+}
+
+// clearAllAlertStates 确认全部节点的全部告警
+func clearAllAlertStates() int {
+	count := 0
+	alertStates.Lock()
+	for _, e := range alertStates.m {
+		if e.active {
+			e.active = false
+			count++
+		}
+	}
+	alertStates.Unlock()
+	return count
 }
 
 func recordAlertEvent(agentID, nodeName, kind, level, msg string) {
@@ -637,17 +725,24 @@ func registerAlertRoutes(auth *gin.RouterGroup) {
 			return
 		}
 
-		saveConfig("alert_enabled", strconv.FormatBool(enabled))
-		saveConfig("alert_offline", strconv.FormatBool(offline))
-		saveConfig("alert_offline_sec", strconv.Itoa(offlineSec))
-		saveConfig("alert_cooldown_min", strconv.Itoa(cooldown))
-		saveConfig("alert_cpu", strconv.FormatFloat(cpu, 'f', -1, 64))
-		saveConfig("alert_mem", strconv.FormatFloat(mem, 'f', -1, 64))
-		saveConfig("alert_disk", strconv.FormatFloat(disk, 'f', -1, 64))
-		saveConfig("alert_target_down", strconv.FormatBool(targetDown))
-		saveConfig("alert_target_fails", strconv.Itoa(targetFails))
-		saveConfig("alert_load", strconv.FormatFloat(loadLimit, 'f', -1, 64))
-		saveConfig("alert_keep_days", strconv.Itoa(keepDays))
+		// 先落库、再改内存：写入失败时保持旧值不动并直接 500，
+		// 避免「界面显示已保存、重启后悄悄回退」这种最难排查的状态。
+		if err := saveConfigs(map[string]string{
+			"alert_enabled":      strconv.FormatBool(enabled),
+			"alert_offline":      strconv.FormatBool(offline),
+			"alert_offline_sec":  strconv.Itoa(offlineSec),
+			"alert_cooldown_min": strconv.Itoa(cooldown),
+			"alert_cpu":          strconv.FormatFloat(cpu, 'f', -1, 64),
+			"alert_mem":          strconv.FormatFloat(mem, 'f', -1, 64),
+			"alert_disk":         strconv.FormatFloat(disk, 'f', -1, 64),
+			"alert_target_down":  strconv.FormatBool(targetDown),
+			"alert_target_fails": strconv.Itoa(targetFails),
+			"alert_load":         strconv.FormatFloat(loadLimit, 'f', -1, 64),
+			"alert_keep_days":    strconv.Itoa(keepDays),
+		}); err != nil {
+			c.String(500, "保存失败，告警规则未生效："+err.Error())
+			return
+		}
 
 		globalConfig.Lock()
 		globalConfig.AlertEnabled = enabled

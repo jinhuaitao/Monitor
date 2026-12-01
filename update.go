@@ -912,6 +912,69 @@ func cachedArchList() []string {
 	return list
 }
 
+// ensureSelfAgentCache 把面板自身放进对应架构的客户端缓存目录。
+//
+// 背景：面板刚部署时后台同步还没跑（首轮延迟 2 分钟），同架构节点的安装
+// 命令会拿不到二进制。早期用「arch == runtime.GOARCH 就把自己发出去」兜底，
+// 但那让 /api/download 变成了一条匿名下载服务端程序的通道。
+// 现在把兜底从「接口里」挪到「启动时」：分发改走统一的缓存路径，
+// 接口只需要认识 agents/ 目录，语义干净，也不再泄漏面板本体。
+//
+// 只在 Linux 上做：面板也可能在 macOS 上本地跑，那里的二进制不能给 Linux 节点。
+func ensureSelfAgentCache() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	dest := agentBinaryPath(runtime.GOARCH)
+	if fileExists(dest) {
+		return // 已有同步下来的版本，优先用它（可能是更新的 Release）
+	}
+	self := selfPath()
+	if !fileExists(self) {
+		return
+	}
+	if err := os.MkdirAll(agentDirName, 0755); err != nil {
+		log.Printf("[agent-cache] 创建缓存目录失败: %v", err)
+		return
+	}
+	src, err := os.Open(self)
+	if err != nil {
+		log.Printf("[agent-cache] 读取自身失败: %v", err)
+		return
+	}
+	defer src.Close()
+
+	// 先写临时文件再 rename：并发的安装请求要么看到旧文件、要么看到完整的新文件，
+	// 不会读到拷到一半的二进制。
+	tmp := dest + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		log.Printf("[agent-cache] 写入缓存失败: %v", err)
+		return
+	}
+	_, copyErr := io.Copy(out, src)
+	if closeErr := out.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		os.Remove(tmp)
+		log.Printf("[agent-cache] 复制自身失败: %v", copyErr)
+		return
+	}
+	// 与下载回来的包走同一套体检：架构不符的文件绝对不能进缓存目录
+	if err := verifyBinary(tmp, runtime.GOARCH); err != nil {
+		os.Remove(tmp)
+		log.Printf("[agent-cache] 自身二进制体检未通过，跳过缓存: %v", err)
+		return
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		os.Remove(tmp)
+		log.Printf("[agent-cache] 落盘失败: %v", err)
+		return
+	}
+	log.Printf("[agent-cache] 已把面板自身缓存为 %s 客户端程序", runtime.GOARCH)
+}
+
 // startAgentSync 预下载各架构 Agent 二进制到面板本地
 func startAgentSync() bool {
 	if !beginUpdateTask() {

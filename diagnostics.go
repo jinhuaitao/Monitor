@@ -91,10 +91,15 @@ func registerDiagnosticRoutes(auth *gin.RouterGroup) {
 
 		// 4. 客户端二进制缓存：arm64 未缓存时，arm64 节点安装会 404
 		archs := cachedArchList()
-		if len(archs) < len(strings.Split(supportedArch, ",")) {
+		need := len(strings.Split(supportedArch, ","))
+		switch {
+		case len(archs) == 0:
+			add("客户端缓存", "warn", "尚未缓存任何架构（需要 "+supportedArch+"）",
+				"面板会在后台自动同步；在此之前安装命令会返回 404")
+		case len(archs) < need:
 			add("客户端缓存", "warn", "仅缓存 "+strings.Join(archs, " / ")+"（需要 "+supportedArch+"）",
 				"缺失架构的节点安装会 404；面板会在后台自动同步")
-		} else {
+		default:
 			add("客户端缓存", "ok", "已缓存 "+strings.Join(archs, " / "), "安装命令会自动按架构分发")
 		}
 
@@ -152,6 +157,17 @@ func registerDiagnosticRoutes(auth *gin.RouterGroup) {
 				"保留期超过 30 天时建议确认磁盘容量充足")
 		} else {
 			add("数据保留", "ok", fmt.Sprintf("监控历史保留 %d 小时", keepHours), "策略合理")
+		}
+
+		// 9. 配置持久化：写入失败时改动只在内存里生效，重启即回退。
+		// 这一项存在的意义就是让「改完当时生效、过几天自己变回去」有据可查。
+		if at, key, err := lastConfigWriteError(); err != nil {
+			add("配置持久化", "error",
+				fmt.Sprintf("最近一次写入失败（%s）：%v", key, err),
+				fmt.Sprintf("发生在 %s。改动仅在内存生效，重启后会回退，请检查数据目录权限与磁盘空间",
+					at.Format("2006-01-02 15:04:05")))
+		} else {
+			add("配置持久化", "ok", "配置写入正常", "所有改动已落库，重启不会回退")
 		}
 
 		okCount, warnCount, errCount := 0, 0, 0

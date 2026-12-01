@@ -31,7 +31,7 @@ func setupTestDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("打开测试库失败: %v", err)
 	}
-	if err := d.AutoMigrate(&Node{}, &MonitorHistory{}, &NodeStatusSample{}, &AlertEvent{}); err != nil {
+	if err := d.AutoMigrate(&Node{}, &MonitorHistory{}, &NodeStatusSample{}, &AlertEvent{}, &AppConfig{}); err != nil {
 		t.Fatalf("建表失败: %v", err)
 	}
 	ensureIndexes(d)

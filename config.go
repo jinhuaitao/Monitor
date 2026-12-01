@@ -357,6 +357,18 @@ func loadGlobalConfig() {
 	}
 }
 
+// configWriteState 记录最近一次配置写入失败，供「健康诊断」暴露。
+//
+// 配置写入失败的表现极具欺骗性：接口返回 200、界面显示已保存、内存里也确实
+// 生效了 —— 直到进程重启，一切悄悄回退到旧值。把这份状态摊到诊断页上，
+// 是让运维能主动发现它的唯一办法。
+var configWriteState struct {
+	sync.Mutex
+	at  time.Time
+	key string
+	err error
+}
+
 func saveConfig(k, v string) error {
 	// 之前静默丢弃错误：配置「内存生效、重启回退」时用户完全无感知。
 	// 返回 error 供关键接口向上汇报，普通调用也可忽略返回值（Go 允许）。
@@ -366,6 +378,34 @@ func saveConfig(k, v string) error {
 	res := db.Clauses(clause.OnConflict{UpdateAll: true}).Create(&AppConfig{Key: k, Value: v})
 	if res.Error != nil {
 		log.Printf("保存配置 %s 失败: %v", k, res.Error)
+		configWriteState.Lock()
+		configWriteState.at, configWriteState.key, configWriteState.err = time.Now(), k, res.Error
+		configWriteState.Unlock()
+		return res.Error
 	}
-	return res.Error
+	configWriteState.Lock()
+	configWriteState.err = nil
+	configWriteState.Unlock()
+	return nil
+}
+
+// lastConfigWriteError 返回最近一次配置写入失败的时间、键名与原因（成功后为 nil）。
+func lastConfigWriteError() (time.Time, string, error) {
+	configWriteState.Lock()
+	defer configWriteState.Unlock()
+	return configWriteState.at, configWriteState.key, configWriteState.err
+}
+
+// saveConfigs 批量保存配置，任意一条失败立即返回错误。
+//
+// 关键接口（告警规则、更新源、通信 Token）都应当「先落库、再改内存」：
+// 早期是先 save 再无条件更新内存，一旦写入失败，内存里已是新值而库里还是旧值，
+// 重启后自动回退 —— 表现为「改完当时生效，过几天自己变回去了」，几乎无法排查。
+func saveConfigs(pairs map[string]string) error {
+	for k, v := range pairs {
+		if err := saveConfig(k, v); err != nil {
+			return fmt.Errorf("保存 %s 失败：%w", k, err)
+		}
+	}
+	return nil
 }

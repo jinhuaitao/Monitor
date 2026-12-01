@@ -17,6 +17,7 @@ package main
 // 现成的内存放大入口。SQL 侧 GROUP BY 只返回「分钟数」行，代价与节点数无关。
 
 import (
+	"log"
 	"strconv"
 	"sync"
 	"time"
@@ -281,20 +282,45 @@ func sampleOnlineStatus() {
 	}
 	cacheMutex.RUnlock()
 
+	// 面板刚重启时缓存是空的。把「缓存里没有」直接当成离线，会在 SLA 里写下
+	// 一批假样本 —— 一次重启就等于全站可用率掉一格。这里留 2 分钟预热：
+	// 期间只记录确实在缓存里的节点，未上报的宁可缺样本，也不写假数据。
+	warmup := time.Since(panelStart) < 2*time.Minute
+
 	var nodes []Node
 	db.Model(&Node{}).Where("denied = ?", false).Select("agent_id").Find(&nodes)
+	if len(nodes) == 0 {
+		return
+	}
+
+	// 一次查出本分钟已经写过的节点。早期是「每个节点一次 COUNT」，
+	// 节点越多越接近 N+1 次数据库往返，而这里本来一条查询就够。
+	var written []string
+	db.Model(&NodeStatusSample{}).Where("created_at >= ?", now.Truncate(time.Minute)).
+		Pluck("agent_id", &written)
+	done := make(map[string]bool, len(written))
+	for _, id := range written {
+		done[id] = true
+	}
+
+	rows := make([]NodeStatusSample, 0, len(nodes))
 	for _, n := range nodes {
+		if done[n.AgentID] {
+			continue // 心跳采样与后台任务可能撞在同一分钟
+		}
 		on, ok := snapshot[n.AgentID]
 		if !ok {
+			if warmup {
+				continue
+			}
 			on = false // 数据库里有、缓存里没有 = 从未接入或已失联
 		}
-		// 避免同一分钟重复写入（心跳采样与后台任务可能撞车）
-		var cnt int64
-		db.Model(&NodeStatusSample{}).
-			Where("agent_id = ? AND created_at >= ?", n.AgentID, now.Truncate(time.Minute)).
-			Count(&cnt)
-		if cnt == 0 {
-			db.Create(&NodeStatusSample{AgentID: n.AgentID, Online: on, CreatedAt: now})
-		}
+		rows = append(rows, NodeStatusSample{AgentID: n.AgentID, Online: on, CreatedAt: now})
+	}
+	if len(rows) == 0 {
+		return
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		log.Printf("[sla] 在线状态采样落库失败: %v", err)
 	}
 }

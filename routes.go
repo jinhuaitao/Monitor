@@ -223,6 +223,9 @@ func runServer(port string) {
 		}
 	}
 	loadGlobalConfig()
+	// 把自己放进客户端缓存目录：面板刚部署、后台同步还没跑时，
+	// 同架构节点的安装命令也能立刻拿到可用的二进制。
+	ensureSelfAgentCache()
 	go monitorAlerts()
 	go runCleanupLoop()
 	go autoSyncAgentLoop() // 客户端二进制后台自动同步，无需手动点击
@@ -249,21 +252,29 @@ func runServer(port string) {
 	// 首次运行随机生成并持久化 —— 纯随机意味着面板每次重启（含自更新重启）
 	// 都会作废所有已登录会话，管理员会被反复踢下线。
 	store := cookie.NewStore(loadOrCreateSessionKey())
-	// 安全增强: Cookie 属性设置。
-	// Secure 需按面板地址决定：纯 HTTP 部署设 true 会导致永远无法登录，
-	// 配了 HTTPS 反代/地址时则必须加上，避免 Cookie 经明文链路传输。
-	secureCookie := false
-	globalConfig.RLock()
-	secureCookie = strings.HasPrefix(strings.ToLower(globalConfig.ServerURL), "https://")
-	globalConfig.RUnlock()
-	store.Options(sessions.Options{Path: "/", MaxAge: 3600 * 24, HttpOnly: true, Secure: secureCookie, SameSite: http.SameSiteStrictMode})
-	r.Use(sessions.Sessions("mysession", store))
+	// 全局默认值只负责路径与有效期；Secure 交给 sessionSecurity 按请求判定。
+	// 早期版本在启动时按 ServerURL 前缀算一次，而面板默认不填公网地址 ——
+	// 「HTTPS 反代 + 未填地址」这种最常见的生产部署因此拿不到 Secure 标记。
+	store.Options(sessions.Options{
+		Path: "/", MaxAge: 3600 * 24, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+	r.Use(sessions.Sessions("mysession", store), sessionSecurity())
 
-	// 下载程序本体：按 ?arch= 分发对应架构的 Agent 二进制。
-	// 不带 arch 参数时保持旧行为（分发面板自身二进制）。
+	// 下载 Agent 二进制：按 ?arch= 分发对应架构的客户端程序。
+	//
+	// 这条接口必须匿名可用 —— 安装命令是「先 curl 下载、再带 token 执行 install」，
+	// 顺序上不可能先鉴权。因此它的职责被严格限定为「分发 agents/ 目录里已缓存的
+	// 客户端程序」，不再兼职分发面板自身：早期 arch 与面板架构相同时会直接把
+	// ./monitor 发出去，等于给匿名访客开了一条下载服务端程序的通道。
+	// 启动时 ensureSelfAgentCache 会把自身放进缓存目录，正常安装路径不受影响。
 	r.GET("/api/download", func(c *gin.Context) {
 		raw := c.Query("arch")
 		if raw == "" {
+			// 不带 arch = 取面板自身二进制，仅管理员可用（备份 / 手工部署场景）
+			if !isAdminSession(c) {
+				c.String(http.StatusUnauthorized, "需要管理员身份才能下载面板程序\n")
+				return
+			}
 			c.File("./monitor")
 			return
 		}
@@ -272,23 +283,17 @@ func runServer(port string) {
 			c.String(400, "不支持的架构: %s（仅支持 amd64 / arm64）\n", raw)
 			return
 		}
-		// 优先分发面板已缓存的对应架构二进制
-		if p := agentBinaryPath(arch); fileExists(p) {
-			c.Header("X-Binary-Arch", arch)
-			c.FileAttachment(p, "monitor")
+		p := agentBinaryPath(arch)
+		if !fileExists(p) {
+			// 宁可明确报错，也不能下发错误架构的二进制 —— 对方拿到的只会是
+			// "cannot execute binary file"，比下载失败更难排查。
+			c.String(404, "面板尚未缓存 %s 架构的客户端程序（面板自身为 %s）。\n"+
+				"面板会在后台自动同步客户端程序（启动后约 2 分钟），请稍后再执行安装命令。\n",
+				arch, runtime.GOARCH)
 			return
 		}
-		// 没缓存时，只有面板自身就是该架构，才可以拿自己顶上。
-		// 否则宁可明确报错，也不能下发错误架构的二进制 —— 对方拿到的只会是
-		// "cannot execute binary file"，比下载失败更难排查。
-		if arch == runtime.GOARCH {
-			c.Header("X-Binary-Arch", arch)
-			c.File("./monitor")
-			return
-		}
-		c.String(404, "面板尚未缓存 %s 架构的 Agent 二进制（面板自身为 %s）。\n"+
-			"面板会在后台自动同步客户端二进制（启动后约 2 分钟），请稍后再执行安装命令。\n",
-			arch, runtime.GOARCH)
+		c.Header("X-Binary-Arch", arch)
+		c.FileAttachment(p, "monitor")
 	})
 
 	// Agent 自更新专用下载（需 Token）
@@ -563,6 +568,15 @@ func runServer(port string) {
 				s.IP = clientIP(c)
 			}
 
+			// Agent 收到 SIGTERM 后上报的「最终心跳」只有 agent_id 与 os 两个字段。
+			// 走独立分支：不写库（否则留下一条全零采样）、不覆盖缓存指标，
+			// 只把节点标记为「已停止」并让离线判定立刻成立（见 markNodeShutdown）。
+			if s.OS == "shutting-down" {
+				markNodeShutdown(s.AgentID)
+				c.JSON(200, AgentResponse{Status: "ok"})
+				return
+			}
+
 			// 心跳的多条写放进同一事务：进程被杀或中途报错时不会留下
 			// 「节点已建但历史缺失」这类半状态（WAL 只解决读写阻塞，不解决原子性）。
 			var node Node
@@ -586,13 +600,18 @@ func runServer(port string) {
 				if node.CountryCode == "" {
 					lookupCountryForNode(s.AgentID, s.IP)
 				}
-				// 同步架构 / 版本，并处理更新回执
+				// 同步架构 / 版本，并处理更新回执。
+				// 只在值真的变化时才写：这两个字段几乎每次都带着值，
+				// 无脑 UPDATE 等于让每次心跳都产生一次写事务（100 节点 ≈ 20 次/秒），
+				// 而 SQLite 是单写者，这些写全部会和历史采样抢同一把写锁。
 				nodeUpdates := map[string]interface{}{}
 				if s.Arch != "" {
-					node.Arch = normalizeArch(s.Arch)
-					nodeUpdates["arch"] = node.Arch
+					if a := normalizeArch(s.Arch); a != node.Arch {
+						node.Arch = a
+						nodeUpdates["arch"] = a
+					}
 				}
-				if s.Version != "" {
+				if s.Version != "" && s.Version != node.AgentVersion {
 					node.AgentVersion = s.Version
 					nodeUpdates["agent_version"] = s.Version
 				}
@@ -960,7 +979,12 @@ func runServer(port string) {
 					c.String(400, "Token 至少需要 8 位字符")
 					return
 				}
-				saveConfig("token", t)
+				// Token 落库失败时绝不能只改内存：进程一重启，全部 Agent
+				// 就会带着新 Token 去撞旧值，表现为「改完 Token 全体掉线」。
+				if err := saveConfig("token", t); err != nil {
+					c.String(500, "保存失败，Token 未生效："+err.Error())
+					return
+				}
 				globalConfig.Lock()
 				globalConfig.Token = t
 				globalConfig.Unlock()
@@ -1385,9 +1409,14 @@ func runServer(port string) {
 					c.String(400, "加速镜像必须是 https:// 开头的完整地址")
 					return
 				}
-				saveConfig("update_repo", repo)
-				saveConfig("update_proxy", proxy)
-				saveConfig("restart_cmd", cmd)
+				// 更新源决定「推给所有节点的二进制从哪来」，写失败必须让调用方
+				// 立刻知道：否则界面显示已保存，重启后又回到旧源。
+				if err := saveConfigs(map[string]string{
+					"update_repo": repo, "update_proxy": proxy, "restart_cmd": cmd,
+				}); err != nil {
+					c.String(500, "保存失败，更新源未生效："+err.Error())
+					return
+				}
 				globalConfig.Lock()
 				globalConfig.UpdateRepo = repo
 				globalConfig.UpdateProxy = proxy
