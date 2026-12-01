@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,6 +65,32 @@ type UpdateTaskState struct {
 var updateState struct {
 	sync.Mutex
 	UpdateTaskState
+	running bool // 任务锁：必须在启动 goroutine 之前原子获取，避免并发自更新/同步
+}
+
+// beginUpdateTask 原子申请任务锁。返回 false 时调用方必须立即退出。
+func beginUpdateTask() bool {
+	updateState.Lock()
+	defer updateState.Unlock()
+	if updateState.running {
+		return false
+	}
+	updateState.running = true
+	updateState.Busy = true
+	updateState.Stage = "准备中"
+	updateState.Percent = 0
+	updateState.Error = ""
+	updateState.Message = ""
+	updateState.Done = false
+	return true
+}
+
+// releaseUpdateTask 无论成功失败都释放锁（幂等）
+func releaseUpdateTask() {
+	updateState.Lock()
+	updateState.running = false
+	updateState.Busy = false
+	updateState.Unlock()
 }
 
 func setUpdateState(stage string, percent int) {
@@ -72,6 +99,7 @@ func setUpdateState(stage string, percent int) {
 	updateState.Stage = stage
 	updateState.Percent = percent
 	updateState.Error = ""
+	updateState.Message = ""
 	updateState.Done = false
 	updateState.Unlock()
 }
@@ -79,8 +107,12 @@ func setUpdateState(stage string, percent int) {
 func failUpdateState(msg string) {
 	updateState.Lock()
 	updateState.Busy = false
+	updateState.Stage = "失败"
+	updateState.Percent = 0
 	updateState.Error = msg
+	updateState.Message = ""
 	updateState.Done = true
+	updateState.running = false
 	updateState.Unlock()
 }
 
@@ -89,8 +121,10 @@ func doneUpdateState(msg string) {
 	updateState.Busy = false
 	updateState.Percent = 100
 	updateState.Stage = "完成"
+	updateState.Error = ""
 	updateState.Message = msg
 	updateState.Done = true
+	updateState.running = false
 	updateState.Unlock()
 }
 
@@ -98,6 +132,32 @@ func getUpdateState() UpdateTaskState {
 	updateState.Lock()
 	defer updateState.Unlock()
 	return updateState.UpdateTaskState
+}
+
+// agentSyncInfo 后台自动同步的可观测状态（面板显示"上次同步结果/下次检查"）
+var agentSyncInfo struct {
+	sync.RWMutex
+	LastAt time.Time
+	NextAt time.Time
+	Result string
+	Error  string
+}
+
+func recordAgentSync(err error, msg string) {
+	agentSyncInfo.Lock()
+	agentSyncInfo.LastAt = time.Now()
+	agentSyncInfo.NextAt = time.Now().Add(6 * time.Hour)
+	agentSyncInfo.Result, agentSyncInfo.Error = msg, ""
+	if err != nil {
+		agentSyncInfo.Error = err.Error()
+	}
+	agentSyncInfo.Unlock()
+}
+
+func getAgentSyncInfo() (lastAt, nextAt time.Time, result, errMsg string) {
+	agentSyncInfo.RLock()
+	defer agentSyncInfo.RUnlock()
+	return agentSyncInfo.LastAt, agentSyncInfo.NextAt, agentSyncInfo.Result, agentSyncInfo.Error
 }
 
 // ================= 配置读取 =================
@@ -413,15 +473,77 @@ func findAsset(info *ReleaseInfo, name string) *ReleaseAsset {
 	return nil
 }
 
-// hasUpdate 判断远端是否比本地新（本地为 dev 时始终提示可更新）
+// versionCore 抽取版本号中的数字部分：同时兼容 v1.2.3 与 2026.11.30-abc1234。
+// 无法解析（自定义版本串）时返回 false，交由调用方按字符串处理。
+func versionCore(s string) ([]int, bool) {
+	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "v"))
+	if i := strings.IndexByte(s, '-'); i >= 0 {
+		s = s[:i]
+	}
+	if s == "" {
+		return nil, false
+	}
+	parts := strings.Split(s, ".")
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, true
+}
+
+// compareVersions 返回 1=远端更新，-1=远端更旧，0=同核或无法比较。
+// 只比数字核心，构建号（-sha）差异由 hasUpdate 的字符串不等兜底。
+func compareVersions(local, remote string) int {
+	l, ok1 := versionCore(local)
+	r, ok2 := versionCore(remote)
+	if !ok1 || !ok2 {
+		return 0
+	}
+	n := len(l)
+	if len(r) > n {
+		n = len(r)
+	}
+	for i := 0; i < n; i++ {
+		lv, rv := 0, 0
+		if i < len(l) {
+			lv = l[i]
+		}
+		if i < len(r) {
+			rv = r[i]
+		}
+		if rv > lv {
+			return 1
+		}
+		if rv < lv {
+			return -1
+		}
+	}
+	return 0
+}
+
+// hasUpdate 判断远端是否比本地新。
+// 关键：远端版本早于本地时返回 false —— 防止把错误更新源上的旧版本（含 Agent 二进制）
+// 下发到整个集群。dev / unknown 等本地构建无从比较，仍允许更新。
 func hasUpdate(local, remote string) bool {
+	remote = strings.TrimSpace(remote)
 	if remote == "" {
 		return false
 	}
+	local = strings.TrimSpace(local)
 	if local == "" || local == "dev" || local == "unknown" {
 		return true
 	}
-	return strings.TrimSpace(local) != strings.TrimSpace(remote)
+	if local == remote {
+		return false
+	}
+	if compareVersions(local, remote) < 0 {
+		return false
+	}
+	return true
 }
 
 // ================= 下载 =================
@@ -617,8 +739,20 @@ func applyUpdateAndRestart(newPath, target, serviceName string) error {
 		buildRestartLine(target, serviceName) + "\n" +
 		"rm -f \"$0\"\n"
 
-	sp := filepath.Join(os.TempDir(), fmt.Sprintf("monitor-upd-%d.sh", os.Getpid()))
-	if err := os.WriteFile(sp, []byte(script), 0755); err != nil {
+	// CreateTemp 用 O_EXCL + 随机名创建，避免可预测的 PID 路径被符号链接劫持
+	f, err := os.CreateTemp("", "monitor-upd-*.sh")
+	if err != nil {
+		return err
+	}
+	sp := f.Name()
+	if _, err := f.WriteString(script); err != nil {
+		f.Close()
+		os.Remove(sp)
+		return err
+	}
+	f.Close()
+	if err := os.Chmod(sp, 0700); err != nil {
+		os.Remove(sp)
 		return err
 	}
 
@@ -649,7 +783,10 @@ func archOfSelf() string {
 }
 
 // startServerUpdate 异步执行面板自更新
-func startServerUpdate() {
+func startServerUpdate() bool {
+	if !beginUpdateTask() {
+		return false
+	}
 	go func() {
 		setUpdateState("获取版本信息", 5)
 		rel, err := fetchLatestRelease()
@@ -714,6 +851,7 @@ func startServerUpdate() {
 		time.Sleep(2 * time.Second)
 		os.Exit(0)
 	}()
+	return true
 }
 
 // ================= 客户端 (Agent) 更新 =================
@@ -743,12 +881,16 @@ func cachedArchList() []string {
 }
 
 // startAgentSync 预下载各架构 Agent 二进制到面板本地
-func startAgentSync() {
+func startAgentSync() bool {
+	if !beginUpdateTask() {
+		return false
+	}
 	go func() {
 		setUpdateState("获取版本信息", 5)
 		rel, err := fetchLatestRelease()
 		if err != nil {
 			failUpdateState(err.Error())
+			recordAgentSync(err, "")
 			return
 		}
 		os.MkdirAll(agentDirName, 0755)
@@ -784,14 +926,18 @@ func startAgentSync() {
 				msg += "（" + lastErr + "）"
 			}
 			failUpdateState(msg)
+			recordAgentSync(fmt.Errorf("%s", msg), "")
 			return
 		}
 		saveConfig("agent_bundle_version", rel.Version)
 		globalConfig.Lock()
 		globalConfig.AgentBundleVersion = rel.Version
 		globalConfig.Unlock()
-		doneUpdateState("已同步 " + rel.Version + " 客户端（" + fmt.Sprintf("%d", ok) + " 个架构）")
+		msg := "已同步 " + rel.Version + " 客户端（" + fmt.Sprintf("%d", ok) + " 个架构）"
+		doneUpdateState(msg)
+		recordAgentSync(nil, msg)
 	}()
+	return true
 }
 
 // autoSyncAgentLoop 后台自动同步客户端二进制。
@@ -806,15 +952,12 @@ func autoSyncAgentLoop() {
 		} else {
 			time.Sleep(6 * time.Hour)
 		}
+		agentSyncInfo.Lock()
+		agentSyncInfo.NextAt = time.Now().Add(6 * time.Hour)
+		agentSyncInfo.Unlock()
 		globalConfig.RLock()
 		bundle := globalConfig.AgentBundleVersion
 		globalConfig.RUnlock()
-		updateState.Lock()
-		busy := updateState.Busy
-		updateState.Unlock()
-		if busy {
-			continue // 面板自更新进行中，不并发下载
-		}
 		rel, err := fetchLatestRelease()
 		if err != nil {
 			log.Printf("[agent-sync] 后台检查版本失败: %v", err)
@@ -823,8 +966,10 @@ func autoSyncAgentLoop() {
 		// 要求所有支持架构都在本地，避免只缓存了 amd64 时 arm64 节点安装失败
 		allArchCached := len(cachedArchList()) >= len(strings.Split(supportedArch, ","))
 		if rel.Version == bundle && allArchCached {
+			recordAgentSync(nil, "客户端已是最新，缓存完整")
 			continue // 已是最新版且缓存完整
 		}
+		// 锁在 startAgentSync 内部原子获取：网络检查期间可能有其它任务启动
 		log.Printf("[agent-sync] 发现客户端新版本 %s（本地缓存 %s），开始后台同步", rel.Version, bundle)
 		startAgentSync()
 	}
@@ -836,11 +981,16 @@ func pushAgentUpdate(id string) (int, error) {
 	if bundle == "" || len(cachedArchList()) == 0 {
 		return 0, fmt.Errorf("客户端二进制尚未缓存完成，后台会自动同步（通常 2 分钟内），请稍后再试")
 	}
+	// 只统计真正发生变化的节点；已处于待更新状态的节点不应再计入
 	if id == "" || id == "all" {
-		res := db.Model(&Node{}).Where("denied = ?", false).Update("pending_update", bundle)
+		res := db.Model(&Node{}).Where("denied = ?", false).
+			Where("pending_update <> ? OR pending_update IS NULL", bundle).
+			Update("pending_update", bundle)
 		return int(res.RowsAffected), res.Error
 	}
-	res := db.Model(&Node{}).Where("agent_id = ?", id).Update("pending_update", bundle)
+	res := db.Model(&Node{}).Where("agent_id = ?", id).Where("denied = ?", false).
+		Where("pending_update <> ? OR pending_update IS NULL", bundle).
+		Update("pending_update", bundle)
 	return int(res.RowsAffected), res.Error
 }
 

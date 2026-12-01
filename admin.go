@@ -1196,7 +1196,7 @@ func registerAdminRoutes(auth *gin.RouterGroup) {
 func pushAgentUpdateBatch(ids []string) (int, error) {
 	bundle := getAgentBundleVersion()
 	if bundle == "" || len(cachedArchList()) == 0 {
-		return 0, fmt.Errorf("请先在「版本更新」中同步客户端程序")
+		return 0, fmt.Errorf("客户端二进制尚未缓存完成，后台会自动同步（通常 2 分钟内），请稍后再试")
 	}
 	res := db.Model(&Node{}).Where("agent_id IN ?", ids).Update("pending_update", bundle)
 	return int(res.RowsAffected), res.Error

@@ -1034,15 +1034,17 @@ func runServer(port string) {
 
 			// 检查更新
 			auth.GET("/settings/update/check", func(c *gin.Context) {
-				rel, err := cachedLatestRelease(false)
+				// 用户主动点击「检查更新」时强制刷新；打开面板时用 5 分钟缓存，避免每次切页都等网络
+				rel, err := cachedLatestRelease(c.Query("force") == "1")
 				if err != nil {
-					c.JSON(200, gin.H{"error": err.Error()})
+					c.JSON(502, gin.H{"error": err.Error()})
 					return
 				}
+				cur := displayVersion() // 与面板显示、自更新判定使用同一版本源
 				c.JSON(200, gin.H{
-					"current":      BuildVersion,
+					"current":      cur,
 					"latest":       rel.Version,
-					"has_update":   hasUpdate(BuildVersion, rel.Version),
+					"has_update":   hasUpdate(cur, rel.Version),
 					"notes":        rel.Notes,
 					"url":          rel.URL,
 					"published_at": rel.PublishedAt,
@@ -1056,38 +1058,36 @@ func runServer(port string) {
 
 			// 面板自更新
 			auth.POST("/settings/update/server", func(c *gin.Context) {
-				updateState.Lock()
-				busy := updateState.Busy
-				updateState.Unlock()
-				if busy {
-					c.JSON(200, gin.H{"error": "已有更新任务正在进行"})
+				// 锁在启动 goroutine 前原子获取，避免并发自更新/同步互相踩踏
+				if !startServerUpdate() {
+					c.JSON(409, gin.H{"error": "已有更新任务正在进行"})
 					return
 				}
 				audit(c, "update_server", "", "触发面板自更新", true)
-				startServerUpdate()
 				c.Status(200)
 			})
 
 			// 同步客户端程序到面板
 			auth.POST("/settings/update/agent_sync", func(c *gin.Context) {
-				updateState.Lock()
-				busy := updateState.Busy
-				updateState.Unlock()
-				if busy {
-					c.JSON(200, gin.H{"error": "已有更新任务正在进行"})
+				if !startAgentSync() {
+					c.JSON(409, gin.H{"error": "已有更新任务正在进行"})
 					return
 				}
 				audit(c, "agent_sync", "", "同步客户端二进制到面板", true)
-				startAgentSync()
 				c.Status(200)
 			})
 
 			// 下发客户端更新指令（id=all 表示全部）
 			auth.POST("/settings/update/agent_push", func(c *gin.Context) {
+				// 面板自更新 / 客户端同步期间不下发指令，避免节点从正在重启的面板取包
+				if st := getUpdateState(); st.Busy {
+					c.JSON(409, gin.H{"error": "更新任务进行中，请稍后下发节点更新"})
+					return
+				}
 				target := c.PostForm("id")
 				n, err := pushAgentUpdate(target)
 				if err != nil {
-					c.JSON(200, gin.H{"error": err.Error()})
+					c.JSON(400, gin.H{"error": err.Error()})
 					return
 				}
 				// 这是最敏感的一条：指令落到节点后会以 root 身份替换并重启进程
@@ -1107,7 +1107,12 @@ func runServer(port string) {
 				if repo == "" {
 					repo = defaultRepo
 				}
-				c.JSON(200, gin.H{"repo": repo, "proxy": proxy, "cmd": cmd, "bundle": bundle, "archs": cachedArchList()})
+				lastAt, nextAt, syncResult, syncErr := getAgentSyncInfo()
+				c.JSON(200, gin.H{
+					"repo": repo, "proxy": proxy, "cmd": cmd, "bundle": bundle, "archs": cachedArchList(),
+					"sync_last_at": lastAt, "sync_next_at": nextAt,
+					"sync_result": syncResult, "sync_error": syncErr,
+				})
 			})
 
 			// 保存更新源

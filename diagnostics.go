@@ -90,9 +90,9 @@ func registerDiagnosticRoutes(auth *gin.RouterGroup) {
 
 		// 4. 客户端二进制缓存：arm64 未缓存时，arm64 节点安装会 404
 		archs := cachedArchList()
-		if len(archs) == 0 {
-			add("客户端缓存", "warn", "尚未缓存任何架构的 Agent 二进制",
-				"面板会在后台自动同步（启动后约 2 分钟），否则新节点安装可能失败")
+		if len(archs) < len(strings.Split(supportedArch, ",")) {
+			add("客户端缓存", "warn", "仅缓存 "+strings.Join(archs, " / ")+"（需要 "+supportedArch+"）",
+				"缺失架构的节点安装会 404；面板会在后台自动同步")
 		} else {
 			add("客户端缓存", "ok", "已缓存 "+strings.Join(archs, " / "), "安装命令会自动按架构分发")
 		}

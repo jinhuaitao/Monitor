@@ -34,7 +34,13 @@ function cap(total,pct){if(!total||total<=0)return '—';return fmtBytes(total*(
 function toast(msg,type){var t=$('toast');t.className='toast'+(type?' '+type:'');t.textContent=msg;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(function(){t.classList.remove('show')},2400)}
 function post(url,data){var b=new URLSearchParams();for(var k in data){if(data[k]!==undefined&&data[k]!==null)b.append(k,data[k])}return fetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b})}
 function postJSON(url,obj){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})}
-function check(r){if(!r.ok)return r.text().then(function(t){throw new Error(t||'请求失败')});return r}
+function check(r){
+  if(!r.ok)return r.text().then(function(t){
+    var m=t;try{var j=JSON.parse(t);m=j.error||j.message||m}catch(e){}
+    throw new Error(m||'请求失败');
+  });
+  return r
+}
 /* checkJSON / checkOK：
    check() 只返回 Response，直接读 r.count / r.deleted 得到 undefined。
    后端还有一批接口用 200 + {"error":...} 表示业务失败，checkOK 会把它转成异常。
@@ -1473,10 +1479,11 @@ function saveGuestNodes(on){
 /* ---------- 版本更新面板 ---------- */
 function updatePanelHTML(){return ''+
 '<div class="card"><div class="card-body">'+
-'<div class="field-row"><div class="field-row-main">当前面板版本<small>提交 '+esc(CFG.version||'dev')+'</small></div><div class="field-row-ctl"><span class="badge brand">v'+esc(CFG.version||'dev')+'</span><button class="btn btn-xs" onclick="checkUpdate()">检查更新</button><button class="btn btn-xs btn-primary" id="btnUpdateServer" disabled onclick="updateServer()">更新面板</button></div></div>'+
+'<div class="field-row"><div class="field-row-main">当前面板版本<small>当前构建版本</small></div><div class="field-row-ctl"><span class="badge brand">v'+esc(CFG.version||'dev')+'</span><button class="btn btn-xs" onclick="checkUpdate()">检查更新</button><button class="btn btn-xs btn-primary" id="btnUpdateServer" disabled onclick="updateServer()">更新面板</button></div></div>'+
 '<div id="updateMsg" class="field-hint" style="display:none"></div>'+
 '</div></div>'+
 '<div class="section-title" style="margin-top:16px">客户端 (Agent) <span class="card-sub">已缓存 <span id="agentBundle">未同步</span> · 后台每 6 小时自动检查同步</span></div>'+
+'<div class="field-hint" id="agentSyncStatus">后台同步状态加载中…</div>'+
 '<div class="toolbar"><button class="btn btn-sm btn-primary" onclick="pushAll()">🚀 全部节点更新</button></div>'+
 '<div id="agentUpdateList"></div>'+
 '<div class="section-title" style="margin-top:16px">更新源 <span class="card-sub">节点收到更新后会以 root 替换自身</span></div>'+
@@ -1489,20 +1496,55 @@ function updatePanelHTML(){return ''+
 '</div></div>';
 }
 function checkUpdate(silent){
-  fetch('/api/settings/update/check').then(function(r){return r.json()}).then(function(d){
+  var m0=$('updateMsg');if(m0){m0.style.display='block';m0.textContent='正在检查更新…'}
+  fetch('/api/settings/update/check'+(silent?'':'?force=1')).then(function(r){return r.json()}).then(function(d){
     var m=$('updateMsg');if(!m)return;
-    if(d.error){m.style.display='block';m.textContent=d.error;return}
+    if(d.error){m.style.display='block';m.textContent='检查失败：'+d.error;if(!silent)toast(d.error,'err');return}
     var has=!!d.has_update;
     m.style.display='block';m.textContent=has?('发现新版本 v'+d.latest+'（当前 v'+d.current+'）'):('当前已是最新版本 v'+d.current);
     var b=$('btnUpdateServer');if(b)b.disabled=!has;
     if(d.notes&&has)m.textContent+='\n'+d.notes;
-  }).catch(function(){});
+  }).catch(function(e){if(!silent)toast(e.message||'检查更新失败','err')});
 }
-function updateServer(){askConfirm('更新面板','面板将下载新版本并自动重启，期间服务短暂中断（约 5-10 秒）。',function(){fetch('/api/settings/update/server',{method:'POST'}).then(checkOK).then(function(){toast('更新已开始','ok');setTimeout(function(){location.reload()},12000)}).catch(function(e){toast(e.message||'更新启动失败','err')})})}
+/* 轮询更新任务状态：失败要报错，成功才刷新/重启，不再 12 秒盲等 */
+function pollUpdate(cb){
+  var n=0,t=setInterval(function(){
+    fetch('/api/settings/update/status').then(function(r){return r.json()}).then(function(d){
+      var m=$('updateMsg');
+      if(m&&d.stage)m.textContent=d.stage+(d.percent?' · '+d.percent+'%':'')+(d.message?' · '+d.message:'');
+      if(d.done){
+        clearInterval(t);
+        if(cb)cb(d);
+      }
+    }).catch(function(){clearInterval(t);if(cb)cb({error:'状态查询失败'})});
+    if(++n>300){clearInterval(t);if(cb)cb({error:'更新超时'})}
+  },1000);
+}
+function updateServer(){
+  askConfirm('更新面板','面板将下载新版本并自动重启，期间服务短暂中断（约 5-10 秒）。',function(){
+    fetch('/api/settings/update/server',{method:'POST'}).then(checkOK).then(function(){
+      toast('更新已开始','ok');
+      var m=$('updateMsg');if(m){m.style.display='block';m.textContent='正在准备…'}
+      pollUpdate(function(d){
+        if(d.error){toast(d.error,'err');if(m)m.textContent='更新失败：'+d.error;return}
+        toast('更新完成','ok');
+        if((d.message||'').indexOf('重启')>=0)setTimeout(function(){location.reload()},2500);
+        else{checkUpdate(true);loadUpdateInfo()}
+      });
+    }).catch(function(e){toast(e.message||'更新启动失败','err')})
+  })
+}
 function pushAll(){askConfirm('全部节点更新','节点会自动替换程序并重启，监控将短暂中断。',function(){post('/api/settings/update/agent_push',{id:'all'}).then(checkOK).then(function(r){toast('已下发 '+r.count+' 个节点','ok');loadStats()}).catch(function(e){toast(e.message||'下发失败','err')})})}
 function loadUpdateInfo(){
   fetch('/api/settings/update/info').then(function(r){return r.json()}).then(function(d){
     var b=$('agentBundle');if(b)b.textContent=d.bundle?('v'+d.bundle+((d.archs||[]).length?' · '+d.archs.join('/'):'')):'未同步';
+    var ss=$('agentSyncStatus');
+    if(ss){
+      var t=d.sync_last_at?new Date(d.sync_last_at).toLocaleString():'尚未执行';
+      ss.textContent=d.sync_error?('⚠️ 上次自动同步失败：'+d.sync_error+' · 将在约 6 小时后重试')
+        :(d.sync_result?('✅ 上次自动同步：'+d.sync_result+'（'+t+'） · 下次检查约 '+(d.sync_next_at?new Date(d.sync_next_at).toLocaleString():'6 小时后'))
+        :'后台同步将在启动后约 2 分钟执行，之后每 6 小时检查一次');
+    }
     $('upRepo').value=d.repo||'';$('upProxy').value=d.proxy||'';$('upCmd').value=d.cmd||'';
     var ids=Object.keys(S.nodes);
     $('agentUpdateList').innerHTML=ids.length?ids.map(function(id){
@@ -1512,7 +1554,7 @@ function loadUpdateInfo(){
     }).join(''):'<div class="empty"><div class="t">暂无节点</div></div>';
   }).catch(function(){});
 }
-function pushNode(id){post('/api/settings/update/agent_push',{id:id}).then(check).then(function(){toast('已下发','ok');loadStats()}).catch(function(){})}
+function pushNode(id){post('/api/settings/update/agent_push',{id:id}).then(checkOK).then(function(r){toast('已下发 '+r.count+' 个节点','ok');loadStats()}).catch(function(e){toast(e.message||'下发失败','err')})}
 function saveUpdateSource(){post('/api/settings/update/source',{repo:$('upRepo').value.trim(),proxy:$('upProxy').value,cmd:$('upCmd').value.trim()}).then(check).then(function(){toast('更新源已保存','ok')}).catch(function(e){toast(e.message,'err')})}
 
 /* ---------- 接入节点面板 ---------- */

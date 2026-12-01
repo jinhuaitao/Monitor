@@ -23,6 +23,12 @@ func TestHasUpdate(t *testing.T) {
 		{"unknown", "v2.0.0", true},
 		{"", "v1.0.0", true},
 		{"v1.0.0", "", false},
+		// 远端更旧必须拒绝更新，防止错误更新源把全站降级
+		{"v1.0.1", "v1.0.0", false},
+		{"2026.12.01-abc1234", "2026.11.30-def5678", false},
+		{"2026.11.30-abc1234", "2026.12.01-def5678", true},
+		{"2026.11.30-abc1234", "2026.11.30-def5678", true}, // 同日不同构建
+		{"v1.0.0", "2026.11.30-abc1234", true},             // 跨格式按数字核心比较
 	}
 	for _, c := range cases {
 		if got := hasUpdate(c.local, c.remote); got != c.want {
@@ -494,4 +500,30 @@ func TestTCPDialAddrIPv6(t *testing.T) {
 			t.Errorf("tcpDialAddr(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestUpdateTaskLock(t *testing.T) {
+	if !beginUpdateTask() {
+		t.Fatal("首次应能获取任务锁")
+	}
+	if beginUpdateTask() {
+		t.Error("任务进行中不得重复获取锁")
+	}
+	failUpdateState("模拟失败")
+	st := getUpdateState()
+	if st.Busy || !st.Done || st.Error != "模拟失败" || st.Stage != "失败" {
+		t.Errorf("失败状态不正确: %+v", st)
+	}
+	if !beginUpdateTask() {
+		t.Error("失败后应释放锁")
+	}
+	doneUpdateState("模拟成功")
+	st = getUpdateState()
+	if st.Busy || !st.Done || st.Error != "" || st.Message != "模拟成功" || st.Percent != 100 {
+		t.Errorf("成功状态应清空上一次错误: %+v", st)
+	}
+	if !beginUpdateTask() {
+		t.Error("成功后应释放锁")
+	}
+	releaseUpdateTask()
 }
