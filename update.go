@@ -1009,6 +1009,11 @@ func doAgentUpdate(server, token string, upd UpdateCommand) error {
 	if runtime.GOOS != "linux" {
 		return fmt.Errorf("仅支持 Linux 环境自更新")
 	}
+	// P0：更新包以 root 替换自身，公网 HTTP 下 SHA256 与二进制来自同一条明文响应，
+	// 中间人可同时替换两者。公网地址只允许 HTTPS（内网/本机 HTTP 仍可用于离线部署）。
+	if err := validateServerURL(server); err != nil {
+		return err
+	}
 	target := selfPath()
 	tmp := target + ".update"
 	os.Remove(tmp)

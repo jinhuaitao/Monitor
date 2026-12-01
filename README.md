@@ -125,6 +125,8 @@ export SESSION_KEY_FILE=/run/secrets/monitor_session_key
 
 无需手动编译 Agent,面板内置一键安装:
 
+> 🔒 **安全要求**：面板公网地址必须是 `https://`。Agent 更新会以 root 替换自身，明文 HTTP 下更新包与校验和可能被同时篡改；仅 `localhost` 与 RFC1918 内网地址允许 `http://`（离线部署场景）。安装命令中的 Token / 地址 / ID 均按 shell 单引号规则转义。
+
 1. 登录 Hub Monitor 面板;
 2. 点击右上角 **⚙️ 系统管理**;
 3. 进入 **➕ 添加节点** 选项卡;

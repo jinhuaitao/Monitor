@@ -6,10 +6,17 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gin-contrib/sessions"
+	"github.com/gin-contrib/sessions/cookie"
+	"github.com/gin-gonic/gin"
 )
 
 func TestHasUpdate(t *testing.T) {
@@ -526,4 +533,148 @@ func TestUpdateTaskLock(t *testing.T) {
 		t.Error("成功后应释放锁")
 	}
 	releaseUpdateTask()
+}
+
+// P0 回归：游客开关必须在数据接口层生效，不能只靠页面模板隐藏入口。
+func TestGuestNodeDataGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	globalConfig.Lock()
+	old := globalConfig.GuestNodes
+	globalConfig.GuestNodes = false
+	globalConfig.Unlock()
+	defer func() {
+		globalConfig.Lock()
+		globalConfig.GuestNodes = old
+		globalConfig.Unlock()
+	}()
+
+	r := gin.New()
+	r.Use(sessions.Sessions("hm_test", cookie.NewStore([]byte("0123456789abcdef0123456789abcdef"))))
+	api := r.Group("/api")
+	api.Use(guestNodeDataGuard())
+	ok := func(c *gin.Context) { c.String(200, "ok") }
+	api.GET("/stats", ok)
+	api.GET("/sla", ok)
+	api.GET("/sla/uptime", ok)
+	api.GET("/history/full", ok)
+	api.GET("/targets/health", ok)
+	api.GET("/overview", ok)
+	api.GET("/history/overview", ok)
+	api.POST("/report", ok)
+
+	for _, path := range []string{"/api/stats", "/api/sla", "/api/sla/uptime", "/api/history/full", "/api/targets/health"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 403 {
+			t.Errorf("游客关闭时 %s 应返回 403，实际 %d", path, w.Code)
+		}
+	}
+	for _, path := range []string{"/api/overview", "/api/history/overview"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 {
+			t.Errorf("聚合接口 %s 应始终公开，实际 %d", path, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/api/report", nil))
+	if w.Code != 200 {
+		t.Errorf("Agent 上报接口应始终放行，实际 %d", w.Code)
+	}
+
+	// 打开游客开关后所有节点接口恢复
+	globalConfig.Lock()
+	globalConfig.GuestNodes = true
+	globalConfig.Unlock()
+	for _, path := range []string{"/api/stats", "/api/sla", "/api/history/full", "/api/targets/health"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 {
+			t.Errorf("游客开启时 %s 应返回 200，实际 %d", path, w.Code)
+		}
+	}
+}
+
+// P0 回归：离线环境下地理查询失败时不得每 5 秒重复起请求。
+func TestLookupCountryBackoff(t *testing.T) {
+	var n int32
+	done := make(chan struct{}, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&n, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+		select {
+		case done <- struct{}{}:
+		default:
+		}
+	}))
+	defer srv.Close()
+
+	old := geoEndpoint
+	geoEndpoint = srv.URL + "/json/"
+	defer func() { geoEndpoint = old }()
+	geoState.Lock()
+	geoState.lastTry = make(map[string]time.Time)
+	geoState.inFlight = make(map[string]bool)
+	geoState.Unlock()
+
+	lookupCountryForNode("node-backoff", "8.8.8.8")
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("首次查询未执行")
+	}
+	lookupCountryForNode("node-backoff", "8.8.8.8")
+	lookupCountryForNode("node-backoff", "8.8.8.8")
+	time.Sleep(100 * time.Millisecond)
+	if got := atomic.LoadInt32(&n); got != 1 {
+		t.Errorf("6 小时退避期内应只请求 1 次，实际 %d", got)
+	}
+
+	// 私网地址不应发起任何查询
+	lookupCountryForNode("node-private", "10.0.0.1")
+	time.Sleep(100 * time.Millisecond)
+	if got := atomic.LoadInt32(&n); got != 1 {
+		t.Errorf("私网 IP 不应查询，实际请求数 %d", got)
+	}
+}
+
+// P0 回归：安装/更新地址必须阻止公网明文 HTTP（root 级更新通道）。
+func TestValidateServerURL(t *testing.T) {
+	cases := []struct {
+		url  string
+		want bool
+	}{
+		{"https://monitor.example.com", true},
+		{"https://monitor.example.com:8443/", true},
+		{"http://localhost:8080", true},
+		{"http://127.0.0.1:8080", true},
+		{"http://192.168.1.10:8080", true},
+		{"http://10.0.0.5:8080", true},
+		{"http://monitor.example.com", false},
+		{"http://8.8.8.8:8080", false},
+		{"ftp://monitor.example.com", false},
+		{"https://user@monitor.example.com", false},
+		{"https://monitor.example.com/path", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		err := validateServerURL(c.url)
+		if (err == nil) != c.want {
+			t.Errorf("validateServerURL(%q) err=%v, want valid=%v", c.url, err, c.want)
+		}
+	}
+}
+
+func TestInstallCommandEscaping(t *testing.T) {
+	cmd, err := installCommand("https://monitor.example.com", "tok'en", "id'1")
+	if err != nil {
+		t.Fatalf("合法地址应生成命令: %v", err)
+	}
+	if !strings.Contains(cmd, `tok'\''en`) || !strings.Contains(cmd, `id'\''1`) {
+		t.Errorf("Token/ID 中的单引号未转义: %s", cmd)
+	}
+	if _, err := installCommand("http://monitor.example.com", "t", "i"); err == nil {
+		t.Error("公网 HTTP 地址必须被拒绝")
+	}
 }

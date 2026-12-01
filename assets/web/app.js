@@ -50,7 +50,24 @@ function checkJSON(r){
   return Promise.resolve(check(r)).then(function(x){return x.json().catch(function(){return {}})});
 }
 function checkOK(r){return checkJSON(r).then(function(d){if(d&&d.error)throw new Error(d.error);return d})}
-function installCmd(id,server,token){return CFG.installTmpl.split('__SERVER__').join((server||CFG.serverUrl||location.origin).replace(/\/$/,'')).split('__TOKEN__').join(token||CFG.token).split('__ID__').join(id)}
+/* 安装命令与后端 installCommand 同口径：公网地址必须 HTTPS；参数按 shell 单引号转义 */
+function shEscape(v){return String(v===undefined||v===null?'':v).replace(/'/g,"'\\''")}
+function publicHttpInsecure(u){
+  try{
+    var x=new URL(u);
+    if(x.protocol==='https:')return false;
+    if(x.protocol!=='http:')return true;
+    var h=x.hostname.toLowerCase(),ip=/^\d+\.\d+\.\d+\.\d+$/.test(h)?h:'';
+    if(h==='localhost'||h.endsWith('.local'))return false;
+    if(ip){var p=ip.split('.').map(Number);if(p[0]===127||p[0]===10||(p[0]===192&&p[1]===168)||(p[0]===172&&p[1]>=16&&p[1]<=31))return false}
+    return true;
+  }catch(e){return true}
+}
+function installCmd(id,server,token){
+  var s=(server||CFG.serverUrl||location.origin).replace(/\/$/,'');
+  if(publicHttpInsecure(s)){toast('安装命令已阻止：公网地址必须使用 HTTPS（Agent 更新会以 root 替换程序）','err');return ''}
+  return CFG.installTmpl.split('__SERVER__').join(shEscape(s)).split('__TOKEN__').join(shEscape(token||CFG.token)).split('__ID__').join(shEscape(id))
+}
 function copy(txt){if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(txt).then(function(){toast('📋 已复制到剪贴板','ok')},function(){fallbackCopy(txt)})}else fallbackCopy(txt)}
 function fallbackCopy(txt){var t=document.createElement('textarea');t.value=txt;t.style.position='fixed';t.style.left='-9999px';document.body.appendChild(t);t.focus();t.select();try{document.execCommand('copy');toast('📋 已复制','ok')}catch(e){toast('复制失败','err')}document.body.removeChild(t)}
 function statusBadge(on){return on?'<span class="badge ok"><i></i>在线</span>':'<span class="badge err"><i></i>离线</span>'}
@@ -1587,7 +1604,7 @@ function saveUpdateSource(){post('/api/settings/update/source',{repo:$('upRepo')
 /* ---------- 接入节点面板 ---------- */
 function installPanelHTML(){return ''+
 '<div class="card"><div class="card-body">'+
-'<div class="field"><label class="field-label">面板公网地址（Agent 连接此地址）</label><div class="toolbar" style="margin:0"><input class="input" id="setUrl" style="flex:1" placeholder="http://YOUR_IP:8080"><button class="btn btn-sm" onclick="saveServerUrl()">保存</button></div></div>'+
+'<div class="field"><label class="field-label">面板公网地址（Agent 连接此地址）</label><div class="toolbar" style="margin:0"><input class="input" id="setUrl" style="flex:1" placeholder="https://monitor.example.com"><button class="btn btn-sm" onclick="saveServerUrl()">保存</button></div><div class="field-hint">公网必须使用 HTTPS —— 客户端更新会以 root 替换程序；仅本机 / 内网地址允许 HTTP。</div></div>'+
 '<div class="field"><label class="field-label">通信 Token</label><div class="toolbar" style="margin:0"><input class="input" id="setToken" style="flex:1"><button class="btn btn-sm" onclick="saveToken()">保存并更新</button></div><div class="field-hint">修改 Token 会使所有已安装 Agent 立即掉线。</div></div>'+
 '</div></div>'+
 '<div class="section-title" style="margin-top:16px">创建新节点</div>'+

@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"time"
@@ -28,6 +31,79 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// 地理 IP 查询在过去是「每次心跳发现 CountryCode 为空就 go http.Get」：
+// 离线部署必然查失败，于是每 5 秒新建一个无超时 goroutine，最终拖垮服务。
+// 这里改为：超时客户端 + 私网跳过 + 失败退避 + 有界并发。
+var geoEndpoint = "http://ip-api.com/json/"
+
+const (
+	geoRetryInterval = 6 * time.Hour // 失败后至少 6 小时才重试同一节点
+	geoMaxConcurrent = 4
+)
+
+var geoState struct {
+	sync.Mutex
+	lastTry  map[string]time.Time
+	inFlight map[string]bool
+}
+
+var geoWorkers = make(chan struct{}, geoMaxConcurrent)
+var geoHTTPClient = &http.Client{Timeout: 4 * time.Second}
+
+func lookupCountryForNode(agentID, ip string) {
+	if agentID == "" || ip == "" || ip == "Hidden" {
+		return
+	}
+	// 私网 / 环回 / 链路本地地址查不到归属，直接跳过
+	if parsed := net.ParseIP(ip); parsed != nil && (!parsed.IsGlobalUnicast() || parsed.IsPrivate()) {
+		return
+	}
+	geoState.Lock()
+	if geoState.lastTry == nil {
+		geoState.lastTry = make(map[string]time.Time)
+		geoState.inFlight = make(map[string]bool)
+	}
+	if geoState.inFlight[agentID] || time.Since(geoState.lastTry[agentID]) < geoRetryInterval {
+		geoState.Unlock()
+		return
+	}
+	geoState.lastTry[agentID] = time.Now()
+	geoState.inFlight[agentID] = true
+	geoState.Unlock()
+
+	select {
+	case geoWorkers <- struct{}{}:
+	default:
+		// 并发已满：本次心跳跳过，下一轮再试；lastTry 已记录，不会紧密重试
+		geoState.Lock()
+		delete(geoState.inFlight, agentID)
+		geoState.Unlock()
+		return
+	}
+	go func() {
+		defer func() {
+			<-geoWorkers
+			geoState.Lock()
+			delete(geoState.inFlight, agentID)
+			geoState.Unlock()
+		}()
+		resp, err := geoHTTPClient.Get(geoEndpoint + url.PathEscape(ip))
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		var res struct {
+			CountryCode string `json:"countryCode"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&res) != nil || res.CountryCode == "" {
+			return
+		}
+		if err := db.Model(&Node{}).Where("agent_id=?", agentID).Update("country_code", res.CountryCode).Error; err != nil {
+			log.Printf("[geo] 更新 %s 归属失败: %v", agentID, err)
+		}
+	}()
+}
 
 func runServer(port string) {
 	var err error
@@ -335,7 +411,11 @@ func runServer(port string) {
 		c.Redirect(302, "/")
 	})
 
+	// P0 修复：游客可见性此前只挡了 /api/stats 与页面模板，
+	// 同一份节点数据仍可从 /api/sla、/api/targets/health、/api/history/* 匿名读取。
+	// 鉴权必须落在数据接口层，不能靠前端隐藏入口。
 	api := r.Group("/api")
+	api.Use(guestNodeDataGuard())
 	{
 		// 首页聚合数据：在线率 / 资源水位 / 告警态势（详见 api_extra.go）
 		registerOverviewRoutes(api)
@@ -384,18 +464,7 @@ func runServer(port string) {
 				}
 
 				if node.CountryCode == "" {
-					go func(aid, ip string) {
-						resp, err := http.Get("http://ip-api.com/json/" + ip)
-						if err == nil {
-							defer resp.Body.Close()
-							var res struct {
-								CountryCode string `json:"countryCode"`
-							}
-							if json.NewDecoder(resp.Body).Decode(&res) == nil && res.CountryCode != "" {
-								db.Model(&Node{}).Where("agent_id=?", aid).Update("country_code", res.CountryCode)
-							}
-						}
-					}(s.AgentID, s.IP)
+					lookupCountryForNode(s.AgentID, s.IP)
 				}
 
 				// [新增] 同步客户端架构 / 版本，并处理更新回执
@@ -694,7 +763,11 @@ func runServer(port string) {
 				globalConfig.RUnlock()
 
 				// 命令内含 uname -m 探测，目标机器自行选择 amd64 / arm64 二进制
-				cmd := installCommand(serverURL, token, id)
+				cmd, err := installCommand(serverURL, token, id)
+				if err != nil {
+					c.JSON(400, gin.H{"error": err.Error()})
+					return
+				}
 
 				audit(c, "node_create", id, "新建节点："+name, true)
 				c.JSON(200, gin.H{
@@ -721,7 +794,14 @@ func runServer(port string) {
 				c.Status(200)
 			})
 			auth.POST("/settings/url", func(c *gin.Context) {
-				u := c.PostForm("url")
+				u := strings.TrimSpace(c.PostForm("url"))
+				if u != "" {
+					if err := validateServerURL(u); err != nil {
+						c.JSON(400, gin.H{"error": err.Error()})
+						return
+					}
+					u = strings.TrimRight(u, "/")
+				}
 				saveConfig("server_url", u)
 				globalConfig.Lock()
 				globalConfig.ServerURL = u

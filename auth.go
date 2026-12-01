@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -12,6 +13,38 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 )
+
+// guestNodeDataGuard 是公开 /api 组的统一数据门禁。
+//
+// 历史上的游客开关只挡了页面模板和 /api/stats，节点明细仍可从
+// /api/sla、/api/targets/health、/api/history/* 匿名取得。鉴权必须
+// 落在数据接口层，不能依赖前端隐藏入口。
+//
+// 放行的接口只有两类：
+//   - Agent 协议（/api/report）与壁纸代理（/api/bing），本身不含节点明细；
+//   - 纯聚合指标（/api/overview、/api/history/overview），不含节点 ID/目标地址，
+//     游客页在关闭节点可见性时仍需展示汇总面板。
+func guestNodeDataGuard() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		switch c.Request.URL.Path {
+		case "/api/report", "/api/bing", "/api/overview", "/api/history/overview":
+			c.Next()
+			return
+		}
+		if isAdminSession(c) {
+			c.Next()
+			return
+		}
+		globalConfig.RLock()
+		allowed := globalConfig.GuestNodes
+		globalConfig.RUnlock()
+		if !allowed {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "节点数据未公开"})
+			return
+		}
+		c.Next()
+	}
+}
 
 func authMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
