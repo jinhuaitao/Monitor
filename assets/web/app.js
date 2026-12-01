@@ -1968,6 +1968,8 @@ function runBulk(){
    初始化
    ============================================================ */
 (function init(){
+  // 搜索框每次进入页面都从空白开始，避免浏览器/会话恢复把上次的值自动填回来
+  ['nodeSearch','targetSearch','cmdInput'].forEach(function(id){var el=$(id);if(el)el.value=''});
   // 主题三态：服务端配置 > 本地存储 > 跟随系统（默认）
   var mode=CFG.theme||localStorage.getItem('hm_theme_mode')||'system';
   THEME_MODE=(mode==='light'||mode==='dark')?mode:'system';

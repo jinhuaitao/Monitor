@@ -155,7 +155,7 @@
         <div class="toolbar">
           <div class="search-field">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-            <input type="text" id="nodeSearch" name="hm_node_search" placeholder="搜索名称 / ID / IP / 系统…" autocomplete="new-password" data-lpignore="true" data-form-type="other" spellcheck="false">
+            <input type="text" id="nodeSearch" placeholder="搜索名称 / ID / IP / 系统…" autocomplete="off" autocorrect="off" autocapitalize="off" data-lpignore="true" data-form-type="other" spellcheck="false">
           </div>
           <div class="seg" id="nodeStatusFilter"><button class="on" data-f="all">全部</button><button data-f="online">在线</button><button data-f="offline">离线</button><button data-f="warning">告警</button></div>
           <select class="select select-sm" id="nodeGroupFilter"><option value="">全部分组</option></select>
@@ -207,7 +207,7 @@
         </div>
         <div class="stat-row" id="targetStats"></div>
         <div class="toolbar">
-          <div class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="text" id="targetSearch" name="hm_target_search" placeholder="搜索目标 / 别名 / 分组…" autocomplete="new-password" data-lpignore="true" data-form-type="other" spellcheck="false"></div>
+          <div class="search-field"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input type="text" id="targetSearch" placeholder="搜索目标 / 别名 / 分组…" autocomplete="off" autocorrect="off" autocapitalize="off" data-lpignore="true" data-form-type="other" spellcheck="false"></div>
           <select class="select select-sm" id="targetGroup"><option value="">全部分组</option></select>
           <div class="seg" id="targetFilter"><button class="on" data-f="all">全部</button><button data-f="healthy">健康</button><button data-f="degraded">异常</button><button data-f="disabled">已停用</button></div>
         </div>
@@ -331,7 +331,7 @@
   <div class="cmd">
     <div class="cmd-input-wrap">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-      <input type="text" id="cmdInput" name="hm_cmd_input" placeholder="输入命令或搜索节点…" autocomplete="new-password" data-lpignore="true" data-form-type="other" spellcheck="false">
+      <input type="text" id="cmdInput" placeholder="输入命令或搜索节点…" autocomplete="off" autocorrect="off" autocapitalize="off" data-lpignore="true" data-form-type="other" spellcheck="false">
       <kbd>ESC</kbd>
     </div>
     <div class="cmd-results" id="cmdResults"></div>
