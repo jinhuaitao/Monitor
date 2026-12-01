@@ -47,6 +47,7 @@ func runServer(port string) {
 	loadGlobalConfig()
 	go monitorAlerts()
 	go runCleanupLoop()
+	go autoSyncAgentLoop() // 客户端二进制后台自动同步，无需手动点击
 
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
@@ -111,7 +112,7 @@ func runServer(port string) {
 			return
 		}
 		c.String(404, "面板尚未缓存 %s 架构的 Agent 二进制（面板自身为 %s）。\n"+
-			"请先在面板「系统管理 → 版本更新」点击「同步最新版本」，再重新执行安装命令。\n",
+			"面板会在后台自动同步客户端二进制（启动后约 2 分钟），请稍后再执行安装命令。\n",
 			arch, runtime.GOARCH)
 	})
 

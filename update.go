@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -793,11 +794,47 @@ func startAgentSync() {
 	}()
 }
 
+// autoSyncAgentLoop 后台自动同步客户端二进制。
+// 启动后延迟 2 分钟跑首轮（避开启动阶段的数据库/网络初始化），之后每 6 小时检查一次。
+// 只有远端版本变化或本地缓存缺失时才真正下载，避免每轮重复拉取几十 MB。
+func autoSyncAgentLoop() {
+	first := true
+	for {
+		if first {
+			time.Sleep(2 * time.Minute)
+			first = false
+		} else {
+			time.Sleep(6 * time.Hour)
+		}
+		globalConfig.RLock()
+		bundle := globalConfig.AgentBundleVersion
+		globalConfig.RUnlock()
+		updateState.Lock()
+		busy := updateState.Busy
+		updateState.Unlock()
+		if busy {
+			continue // 面板自更新进行中，不并发下载
+		}
+		rel, err := fetchLatestRelease()
+		if err != nil {
+			log.Printf("[agent-sync] 后台检查版本失败: %v", err)
+			continue
+		}
+		// 要求所有支持架构都在本地，避免只缓存了 amd64 时 arm64 节点安装失败
+		allArchCached := len(cachedArchList()) >= len(strings.Split(supportedArch, ","))
+		if rel.Version == bundle && allArchCached {
+			continue // 已是最新版且缓存完整
+		}
+		log.Printf("[agent-sync] 发现客户端新版本 %s（本地缓存 %s），开始后台同步", rel.Version, bundle)
+		startAgentSync()
+	}
+}
+
 // pushAgentUpdate 向节点下发更新指令；id 为空或 all 表示全部
 func pushAgentUpdate(id string) (int, error) {
 	bundle := getAgentBundleVersion()
 	if bundle == "" || len(cachedArchList()) == 0 {
-		return 0, fmt.Errorf("请先点击「同步最新版本」下载客户端程序")
+		return 0, fmt.Errorf("客户端二进制尚未缓存完成，后台会自动同步（通常 2 分钟内），请稍后再试")
 	}
 	if id == "" || id == "all" {
 		res := db.Model(&Node{}).Where("denied = ?", false).Update("pending_update", bundle)

@@ -92,7 +92,7 @@ func registerDiagnosticRoutes(auth *gin.RouterGroup) {
 		archs := cachedArchList()
 		if len(archs) == 0 {
 			add("客户端缓存", "warn", "尚未缓存任何架构的 Agent 二进制",
-				"到「版本更新 → 同步最新版本」，否则新节点安装可能失败")
+				"面板会在后台自动同步（启动后约 2 分钟），否则新节点安装可能失败")
 		} else {
 			add("客户端缓存", "ok", "已缓存 "+strings.Join(archs, " / "), "安装命令会自动按架构分发")
 		}

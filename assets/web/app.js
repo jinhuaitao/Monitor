@@ -1476,8 +1476,8 @@ function updatePanelHTML(){return ''+
 '<div class="field-row"><div class="field-row-main">当前面板版本<small>提交 '+esc(CFG.version||'dev')+'</small></div><div class="field-row-ctl"><span class="badge brand">v'+esc(CFG.version||'dev')+'</span><button class="btn btn-xs" onclick="checkUpdate()">检查更新</button><button class="btn btn-xs btn-primary" id="btnUpdateServer" disabled onclick="updateServer()">更新面板</button></div></div>'+
 '<div id="updateMsg" class="field-hint" style="display:none"></div>'+
 '</div></div>'+
-'<div class="section-title" style="margin-top:16px">客户端 (Agent) <span class="card-sub">已缓存 <span id="agentBundle">未同步</span></span></div>'+
-'<div class="toolbar"><button class="btn btn-sm" onclick="syncAgent()">⬇ 同步最新版本</button><button class="btn btn-sm btn-primary" onclick="pushAll()">🚀 全部节点更新</button></div>'+
+'<div class="section-title" style="margin-top:16px">客户端 (Agent) <span class="card-sub">已缓存 <span id="agentBundle">未同步</span> · 后台每 6 小时自动检查同步</span></div>'+
+'<div class="toolbar"><button class="btn btn-sm btn-primary" onclick="pushAll()">🚀 全部节点更新</button></div>'+
 '<div id="agentUpdateList"></div>'+
 '<div class="section-title" style="margin-top:16px">更新源 <span class="card-sub">节点收到更新后会以 root 替换自身</span></div>'+
 '<div class="hint-box warn">请只填写完全信任的仓库 —— 换个地址等价于把执行通道交给对方。</div>'+
@@ -1499,7 +1499,6 @@ function checkUpdate(silent){
   }).catch(function(){});
 }
 function updateServer(){askConfirm('更新面板','面板将下载新版本并自动重启，期间服务短暂中断（约 5-10 秒）。',function(){fetch('/api/settings/update/server',{method:'POST'}).then(checkOK).then(function(){toast('更新已开始','ok');setTimeout(function(){location.reload()},12000)}).catch(function(e){toast(e.message||'更新启动失败','err')})})}
-function syncAgent(){fetch('/api/settings/update/agent_sync',{method:'POST'}).then(checkOK).then(function(){toast('同步已开始','ok');pollUpdate(function(){loadUpdateInfo()})}).catch(function(e){toast(e.message||'同步失败','err')})}
 function pushAll(){askConfirm('全部节点更新','节点会自动替换程序并重启，监控将短暂中断。',function(){post('/api/settings/update/agent_push',{id:'all'}).then(checkOK).then(function(r){toast('已下发 '+r.count+' 个节点','ok');loadStats()}).catch(function(e){toast(e.message||'下发失败','err')})})}
 function loadUpdateInfo(){
   fetch('/api/settings/update/info').then(function(r){return r.json()}).then(function(d){
@@ -1515,15 +1514,6 @@ function loadUpdateInfo(){
 }
 function pushNode(id){post('/api/settings/update/agent_push',{id:id}).then(check).then(function(){toast('已下发','ok');loadStats()}).catch(function(){})}
 function saveUpdateSource(){post('/api/settings/update/source',{repo:$('upRepo').value.trim(),proxy:$('upProxy').value,cmd:$('upCmd').value.trim()}).then(check).then(function(){toast('更新源已保存','ok')}).catch(function(e){toast(e.message,'err')})}
-function pollUpdate(cb){
-  var n=0,t=setInterval(function(){
-    fetch('/api/settings/update/status').then(function(r){return r.json()}).then(function(d){
-      var m=$('updateMsg');if(m&&d.stage)m.textContent=d.stage+'…';
-      if(d.error||d.done&&!d.busy){clearInterval(t);if(m)m.textContent=d.error||d.message;if(cb)cb()}
-    }).catch(function(){});
-    if(++n>300)clearInterval(t);
-  },1200);
-}
 
 /* ---------- 接入节点面板 ---------- */
 function installPanelHTML(){return ''+
@@ -1541,7 +1531,7 @@ function installPanelHTML(){return ''+
 function refreshInstallInfo(){
   $('setUrl').value=CFG.serverUrl||'';$('setToken').value=CFG.token||'';
   fetch('/api/settings/update/info').then(function(r){return r.json()}).then(function(d){
-    var a=(d.archs||[]);$('installArchHint').innerHTML=a.length?('📦 已缓存客户端: <b>'+a.join(' / ')+'</b>'):'⚠️ 尚未缓存客户端二进制，arm64 节点安装可能失败。请先到「版本更新 → 同步最新版本」。';
+    var a=(d.archs||[]);$('installArchHint').innerHTML=a.length?('📦 已缓存客户端: <b>'+a.join(' / ')+'</b>'):'⚠️ 尚未缓存客户端二进制，arm64 节点安装可能失败。后台会在启动后约 2 分钟自动同步。';
   }).catch(function(){});
 }
 function saveServerUrl(){var u=$('setUrl').value;post('/api/settings/url',{url:u}).then(check).then(function(){CFG.serverUrl=u;toast('面板地址已保存','ok')}).catch(function(){})}
