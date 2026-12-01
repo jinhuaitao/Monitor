@@ -1524,7 +1524,12 @@ function checkUpdate(silent){
     // 徽章显示「可安装的版本」：有新版本时显示新版本号，悬停仍能看到当前版本
     var badge=$('curVersionBadge');
     if(badge){badge.textContent='v'+(has?d.latest:d.current);badge.title=has?('当前版本 v'+d.current+'，可更新至 '+d.latest):'当前构建版本'}
-    var b=$('btnUpdateServer');if(b)b.disabled=!has;
+    var b=$('btnUpdateServer');
+    if(b){
+      b.disabled=!has;
+      b.classList.toggle('btn-success',has);
+      b.classList.toggle('btn-primary',!has);
+    }
     if(d.notes&&has)m.textContent+='\n'+d.notes;
   }).catch(function(e){if(!silent)toast(e.message||'检查更新失败','err')});
 }
