@@ -2067,7 +2067,7 @@ function runBulk(){
   };
   $('themeBtn').onclick=toggleTheme;
   $('refreshBtn').onclick=function(){loadStats();loadOverview();if(S.view==='alerts')loadAlerts(true);if(S.view==='events')loadEvents(true);toast('已刷新','ok')};
-  $('topSearch').onclick=openCmd;
+  // 顶栏搜索框已移除；命令面板仍可通过 ⌘K / Ctrl+K 唤起（见下方全局键盘监听）
   // 通用 data-goto / data-panel
   document.addEventListener('click',function(e){
     var g=e.target.closest('[data-goto]');if(g){navigate(g.getAttribute('data-goto'),g.getAttribute('data-panel'));return}
