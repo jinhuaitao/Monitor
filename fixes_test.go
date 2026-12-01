@@ -319,3 +319,110 @@ func TestOpenLegacyDatabaseKeepsAutoVacuumMode(t *testing.T) {
 	// 这条路径在老库上必须安全（不能因为 auto_vacuum=0 就报错）
 	compactDatabase()
 }
+
+// ---------- 静态资源缓存：升级后不能继续跑旧脚本 ----------
+//
+// 事故复盘：/assets/app.js 的 URL 是固定的，响应头却写着 max-age=3600。
+// 升级二进制后浏览器仍用旧 app.js 跑新 HTML，旧脚本去绑定一个已删除的元素，
+// init 抛 TypeError，整页白屏且普通刷新无效。这里锁住三件事：
+//   ① 带版本号的 URL 可以长缓存（URL 变即内容变）
+//   ② 不带版本号的 URL 必须回源校验
+//   ③ ETag 区分 gzip / 原始字节，且 If-None-Match 命中时返回 304
+
+func TestAssetCacheHeaderDependsOnVersion(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	r := gin.New()
+	r.GET("/asset", func(c *gin.Context) {
+		assetCacheHeader(c)
+		c.Status(200)
+	})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/asset?v=2026.12.01-abc", nil))
+	if got := w.Header().Get("Cache-Control"); !strings.Contains(got, "immutable") {
+		t.Errorf("带版本号应长缓存, got %q", got)
+	}
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/asset", nil))
+	if got := w.Header().Get("Cache-Control"); got != "no-cache" {
+		t.Errorf("不带版本号必须 no-cache, got %q", got)
+	}
+}
+
+func TestAssetETagDiffersByEncoding(t *testing.T) {
+	raw := []byte("var a=1;")
+	gz := gzipBytes(raw)
+	if len(gz) == 0 {
+		t.Fatal("gzip 失败")
+	}
+	if assetETag("app.js", false, raw) == assetETag("app.js", true, gz) {
+		t.Error("同一 URL 的两种编码必须给出不同 ETag")
+	}
+	if assetETag("app.js", false, raw) != assetETag("app.js", false, raw) {
+		t.Error("ETag 必须稳定")
+	}
+}
+
+func TestEtagMatches(t *testing.T) {
+	tag := `"app.js-abc"`
+	cases := []struct {
+		header string
+		want   bool
+	}{
+		{"", false},
+		{"*", true},
+		{tag, true},
+		{`"other", ` + tag, true},
+		{`"other"`, false},
+		{tag + " ", true},
+	}
+	for _, c := range cases {
+		if got := etagMatches(c.header, tag); got != c.want {
+			t.Errorf("etagMatches(%q) = %v, want %v", c.header, got, c.want)
+		}
+	}
+}
+
+func TestServeAssetReturns304OnMatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	r := gin.New()
+	r.GET("/assets/app.js", func(c *gin.Context) {
+		assetCacheHeader(c)
+		serveAsset(c, "application/javascript; charset=utf-8", "app.js")
+	})
+
+	// 首次请求拿到 ETag
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/assets/app.js", nil))
+	etag := w.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("首次响应必须带 ETag")
+	}
+	if w.Code != 200 || w.Body.Len() == 0 {
+		t.Fatalf("首次响应异常: code=%d len=%d", w.Code, w.Body.Len())
+	}
+
+	// 带 If-None-Match 再来一次，必须是 304 且无正文
+	req := httptest.NewRequest("GET", "/assets/app.js", nil)
+	req.Header.Set("If-None-Match", etag)
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, req)
+	if w2.Code != 304 {
+		t.Errorf("命中 ETag 应返回 304, got %d", w2.Code)
+	}
+	if w2.Body.Len() != 0 {
+		t.Errorf("304 不应带正文, got %d 字节", w2.Body.Len())
+	}
+
+	// gzip 请求的 ETag 必须与原始请求不同，否则协商会串味
+	reqGz := httptest.NewRequest("GET", "/assets/app.js", nil)
+	reqGz.Header.Set("Accept-Encoding", "gzip")
+	w3 := httptest.NewRecorder()
+	r.ServeHTTP(w3, reqGz)
+	if w3.Header().Get("ETag") == etag {
+		t.Error("gzip 响应的 ETag 不应与原始响应相同")
+	}
+}

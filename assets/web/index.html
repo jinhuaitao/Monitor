@@ -16,8 +16,8 @@
 <!-- 不引用 Google Fonts：内网/离线部署下它会阻塞首屏渲染数秒。
      字体栈已包含系统 UI 字体（PingFang SC / Microsoft YaHei / Segoe UI），
      视觉差异极小，但换来了「单文件二进制、断网可用」的一致性。 -->
-<script src="/assets/chart.js"></script>
-<link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/chart.js?v={{ .Version }}"></script>
+<link rel="stylesheet" href="/assets/app.css?v={{ .Version }}">
 </head>
 <body>
 <div id="bg-layer"></div>
@@ -361,6 +361,6 @@ var CFG={
 
 /* ---------- 全局状态 ---------- */
 </script>
-<script src="/assets/app.js" defer></script>
+<script src="/assets/app.js?v={{ .Version }}" defer></script>
 </body>
 </html>

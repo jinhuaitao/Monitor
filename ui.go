@@ -13,7 +13,9 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	_ "embed"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -87,6 +89,53 @@ func ensureCompressedAssets() {
 	})
 }
 
+// assetETag 用内容哈希做 ETag。
+//
+// 为什么必须按「实际下发的那份字节」算：gzip 版与原始版的字节不同，
+// 同一个 URL 在两种编码下必须给出不同的 ETag，否则浏览器会用
+// 压缩版的缓存去校验未压缩请求（反之亦然），协商结果不可信。
+func assetETag(name string, gzipped bool, body []byte) string {
+	sum := sha256.Sum256(body)
+	suffix := ""
+	if gzipped {
+		suffix = "-gz"
+	}
+	return fmt.Sprintf("\"%s-%x%s\"", name, sum[:8], suffix)
+}
+
+// etagMatches 判断 If-None-Match 是否命中当前 ETag。
+// 只需要支持「单值 / 多值 / *」三种写法，够用且不必引入解析库。
+func etagMatches(header, etag string) bool {
+	if header == "" {
+		return false
+	}
+	if strings.TrimSpace(header) == "*" {
+		return true
+	}
+	for _, part := range strings.Split(header, ",") {
+		if strings.TrimSpace(part) == etag {
+			return true
+		}
+	}
+	return false
+}
+
+// assetCacheHeader 决定静态资源该被缓存多久。
+//
+// 这里踩过一个很实在的坑：资源 URL 长期是固定的 /assets/app.js，
+// 而响应头写着 max-age=3600 —— 于是「升级二进制」之后，浏览器仍在用
+// 一小时前缓存的旧 app.js 去跑新 HTML。旧脚本引用了已被删除的元素，
+// 初始化阶段直接抛 TypeError，整个控制台白屏，且刷新无效、必须手动
+// 强刷才能恢复。带上 ?v=版本号后 URL 变了，天然绕开旧缓存；
+// 带版本号的请求可以放心 immutable，不带的则必须每次回源校验。
+func assetCacheHeader(c *gin.Context) {
+	if c.Query("v") != "" {
+		c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		return
+	}
+	c.Header("Cache-Control", "no-cache")
+}
+
 // serveAsset 按 Accept-Encoding 下发压缩或原始内容
 func serveAsset(c *gin.Context, contentType, name string) {
 	ensureCompressedAssets()
@@ -105,10 +154,18 @@ func serveAsset(c *gin.Context, contentType, name string) {
 		return
 	}
 	c.Header("Vary", "Accept-Encoding")
+	body, gzipped := raw, false
 	if len(gz) > 0 && strings.Contains(c.GetHeader("Accept-Encoding"), "gzip") {
+		body, gzipped = gz, true
 		c.Header("Content-Encoding", "gzip")
-		c.Data(http.StatusOK, contentType, gz)
+	}
+	// ETag 让「不带版本号」的请求也能便宜地确认内容没变（304 只有几十字节），
+	// 内容一变 ETag 立刻失效，不存在拿到旧脚本的可能。
+	etag := assetETag(name, gzipped, body)
+	c.Header("ETag", etag)
+	if etagMatches(c.GetHeader("If-None-Match"), etag) {
+		c.Status(http.StatusNotModified)
 		return
 	}
-	c.Data(http.StatusOK, contentType, raw)
+	c.Data(http.StatusOK, contentType, body)
 }

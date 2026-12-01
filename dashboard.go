@@ -7,6 +7,9 @@ import (
 )
 
 func dashboardHandler(c *gin.Context) {
+	// 页面 HTML 必须每次回源校验：模板里内联了 Token、面板地址与静态资源版本号，
+	// 缓存住就会与已升级的二进制脱节（旧 HTML 引旧资源、或反之）。
+	c.Header("Cache-Control", "no-cache")
 	isAdmin := isAdminSession(c)
 	t, _ := template.New("d").Parse(htmlDashboard)
 	sch := "http://"
@@ -81,6 +84,7 @@ func dashboardHandler(c *gin.Context) {
 // 数据层脱敏仍由 /api/stats 负责（IP→Hidden、网卡地址清空），
 // 这里只保证"页面本身"不含管理员元素。
 func guestHandler(c *gin.Context) {
+	c.Header("Cache-Control", "no-cache")
 	t, _ := template.New("g").Parse(htmlGuest)
 
 	globalConfig.RLock()

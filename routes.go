@@ -324,21 +324,21 @@ func runServer(port string) {
 	// serveAsset 会在首次请求时生成 gzip 版本：app.js + chart.js 合计近 370 KB，
 	// 未压缩时首屏要多等好几个 RTT（尤其是移动网络）。
 	r.GET("/assets/app.js", func(c *gin.Context) {
-		c.Header("Cache-Control", "public, max-age=3600")
+		assetCacheHeader(c)
 		serveAsset(c, "application/javascript; charset=utf-8", "app.js")
 	})
 	r.GET("/assets/app.css", func(c *gin.Context) {
-		c.Header("Cache-Control", "public, max-age=3600")
+		assetCacheHeader(c)
 		serveAsset(c, "text/css; charset=utf-8", "app.css")
 	})
 	// Chart.js 本地内嵌（单文件二进制、内网可用）
 	r.GET("/assets/chart.js", func(c *gin.Context) {
-		c.Header("Cache-Control", "public, max-age=3600")
+		assetCacheHeader(c)
 		serveAsset(c, "application/javascript; charset=utf-8", "chart.js")
 	})
 	// 游客公开页脚本（只读快照渲染，不含任何管理逻辑）
 	r.GET("/assets/guest.js", func(c *gin.Context) {
-		c.Header("Cache-Control", "public, max-age=3600")
+		assetCacheHeader(c)
 		serveAsset(c, "application/javascript; charset=utf-8", "guest.js")
 	})
 
@@ -376,6 +376,7 @@ func runServer(port string) {
 		accent := globalConfig.AccentColor
 		veil := globalConfig.WallpaperVeil
 		globalConfig.RUnlock()
+		c.Header("Cache-Control", "no-cache")
 		t, _ := template.New("s").Parse(htmlLogin)
 		t.Execute(c.Writer, map[string]interface{}{
 			"Action":   "/setup",
@@ -445,6 +446,7 @@ func runServer(port string) {
 		accent := globalConfig.AccentColor
 		veil := globalConfig.WallpaperVeil
 		globalConfig.RUnlock()
+		c.Header("Cache-Control", "no-cache")
 		t, _ := template.New("l").Parse(htmlLogin)
 		t.Execute(c.Writer, map[string]interface{}{
 			"Action":   "/login",

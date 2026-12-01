@@ -2054,6 +2054,12 @@ function runBulk(){
     if(THEME_MODE==='system')resolveSystemTheme()})}catch(e){}
   // 启动时应用持久化的外观变量（透明度/圆角/遮罩/强调色）
   applyAppearanceVars();
+  // 界面绑定收进独立函数并容错。
+  // 曾经踩过的坑：升级后浏览器仍持有旧 app.js（固定 URL + max-age 缓存），
+  // 旧脚本去绑定一个已被删除的元素，初始化当场抛 TypeError，
+  // 于是后面所有数据加载、定时轮询全被跳过 —— 页面一片空白，刷新也没用。
+  // 现在即使某个元素对不上，也只丢一个按钮，不会连带白屏。
+  function bindUI(){
   // 侧边栏导航
   $('sidebar').addEventListener('click',function(e){
     var b=e.target.closest('.side-link[data-view]');if(!b)return;
@@ -2111,6 +2117,8 @@ function runBulk(){
   $('cmdResults').addEventListener('click',function(e){var it=e.target.closest('.cmd-item');if(it)runCmd(+it.getAttribute('data-i'))});
   // 确认框按钮
   $('confirmOk').onclick=function(){var cb=confirmCb;if(cb&&cb()===false)return;closeConfirm()};
+  }
+  try{bindUI()}catch(err){console.error('[Hub Monitor] 界面事件绑定失败（多半是前端资源版本不一致，请强制刷新）',err)}
   // 全局键盘
   document.addEventListener('keydown',function(e){
     if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openCmd();return}

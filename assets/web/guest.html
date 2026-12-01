@@ -11,7 +11,7 @@
 <meta name="theme-color" content="#f7f8fa">
 <meta name="apple-mobile-web-app-title" content="Hub Monitor">
 <!-- 字体走系统栈，避免离线环境阻塞首屏（详见 index.html 注释） -->
-<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/assets/app.css?v={{ .Version }}">
 <style>
 /* ====== 游客公开页专属补充（复用 app.css 的变量与卡片体系） ====== */
 /* app.css 为管理页设定了 html,body{height:100%} 与 body{overflow:hidden}，
@@ -107,6 +107,6 @@ window.GCFG={
   version:'{{ .Version }}'
 };
 </script>
-<script src="/assets/guest.js" defer></script>
+<script src="/assets/guest.js?v={{ .Version }}" defer></script>
 </body>
 </html>
