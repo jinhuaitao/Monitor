@@ -273,15 +273,31 @@ function nodeCardHTML(id,s){
       '<span class="nc-f">↓ <b>'+fmtBytes(s.net_in_speed)+'</b>/s</span>'+
       '<span class="nc-f">↑ <b>'+fmtBytes(s.net_out_speed)+'</b>/s</span>'+
       '<span class="nc-f">⏱ <b>'+fmtUptime(s.uptime)+'</b></span>'+
-      '<span class="nc-f">📶 <b>'+pingVal(s)+'</b></span>'+
+      '<span class="nc-f" title="'+esc(pingTooltip(s)).replace(/\n/g,'&#10;')+'">📶 <b>'+pingVal(s)+'</b></span>'+
     '</div>'+(chips?'<div style="margin-top:9px;display:flex;gap:5px;flex-wrap:wrap">'+chips+'</div>':'')+'</div>';
 }
+/* 卡片上默认展示延迟最低的目标；全部不可达时才显示「不可达」 */
 function pingVal(s){
-  if(!s.ping_results)return '—';
-  var ks=Object.keys(s.ping_results);if(!ks.length)return '—';
-  var v=s.ping_results[ks[0]];
-  if(v<0)return '<span style="color:var(--danger)">不可达</span>';
-  return v+'ms';
+  var results=s.ping_results||{},vals=[];
+  Object.keys(results).forEach(function(k){var v=Number(results[k]);if(!isNaN(v)&&v>=0)vals.push(v)});
+  if(!vals.length)return Object.keys(results).length?'<span style="color:var(--danger)">不可达</span>':'—';
+  return Math.min.apply(null,vals)+'ms';
+}
+/* 悬停 📶 时展示该节点全部监控目标的结果，按延迟从低到高排序 */
+function pingTooltip(s){
+  var results=s.ping_results||{};
+  var targets=S.targets.length?S.targets:Object.keys(results).map(function(t){return {target:t,type:t.indexOf(':')>=0?'tcp':'icmp'}});
+  if(!targets.length)return '暂无监控目标';
+  var rows=targets.map(function(t){
+    var v=results[t.target];
+    return {t:t,v:v,rank:v===undefined?2:v<0?1:0};
+  }).sort(function(a,b){return a.rank-b.rank||(a.v<0||a.v===undefined?0:a.v-b.v)});
+  var lines=['监控目标 · '+targets.length+' 个（按延迟排序）'];
+  rows.forEach(function(r){
+    var v=r.v,txt=v===undefined?'无数据':v<0?'不可达':v+' ms';
+    lines.push('• '+(r.t.alias||r.t.target)+' ['+(r.t.type||'icmp').toUpperCase()+'] '+txt);
+  });
+  return lines.join('\n');
 }
 function visibleIds(){
   var q=S.search.toLowerCase().trim();
