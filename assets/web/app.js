@@ -351,16 +351,19 @@ function tableHTML(ids){
     '<th>节点</th><th>状态</th><th>健康</th><th>CPU</th><th>内存</th><th>磁盘</th><th>↓ / ↑</th><th>运行</th><th>分组</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
 }
 function refreshGroupTree(){
-  var box=$('sidebarGroups');if(!box)return;
-  // 每个分组显示「在线/总数」，一眼看出哪些组里有节点掉线
-  var stat=function(pred){var t=0,on=0;Object.keys(S.nodes).forEach(function(id){var s=S.nodes[id];if(pred(s)){t++;if(online(s))on++}});return {t:t,on:on}};
-  var all=stat(function(){return true});
-  var html='<div class="side-tree-item'+(S.group?'':' active')+'" data-group="">全部节点<span class="side-tree-count">'+all.on+'/'+all.t+'</span></div>';
-  S.groups.forEach(function(g){
-    var n=stat(function(s){return (s.group||'')===g});
-    html+='<div class="side-tree-item'+(S.group===g?' active':'')+'" data-group="'+esc(g)+'"><span class="side-tree-dot" style="background:var(--brand)"></span>'+esc(g)+'<span class="side-tree-count">'+n.on+'/'+n.t+'</span></div>';
-  });
-  box.innerHTML=html;
+  // 左侧分组树已移除；节点页下拉筛选仍需要这里的选项与页头按钮同步
+  var box=$('sidebarGroups');
+  if(box){
+    // 每个分组显示「在线/总数」，一眼看出哪些组里有节点掉线
+    var stat=function(pred){var t=0,on=0;Object.keys(S.nodes).forEach(function(id){var s=S.nodes[id];if(pred(s)){t++;if(online(s))on++}});return {t:t,on:on}};
+    var all=stat(function(){return true});
+    var html='<div class="side-tree-item'+(S.group?'':' active')+'" data-group="">全部节点<span class="side-tree-count">'+all.on+'/'+all.t+'</span></div>';
+    S.groups.forEach(function(g){
+      var n=stat(function(s){return (s.group||'')===g});
+      html+='<div class="side-tree-item'+(S.group===g?' active':'')+'" data-group="'+esc(g)+'"><span class="side-tree-dot" style="background:var(--brand)"></span>'+esc(g)+'<span class="side-tree-count">'+n.on+'/'+n.t+'</span></div>';
+    });
+    box.innerHTML=html;
+  }
   var gs=$('nodeGroupFilter');if(gs){var h='<option value="">全部分组</option>'+S.groups.map(function(g){return '<option value="'+esc(g)+'"'+(S.group===g?' selected':'')+'>'+esc(g)+'</option>'}).join('');if(gs.dataset.h!==h){gs.dataset.h=h;gs.innerHTML=h}}
   updateNodePageAction();
 }
@@ -1984,8 +1987,20 @@ function runBulk(){
    初始化
    ============================================================ */
 (function init(){
-  // 搜索框每次进入页面都从空白开始，避免浏览器/会话恢复把上次的值自动填回来
-  ['nodeSearch','targetSearch','cmdInput'].forEach(function(id){var el=$(id);if(el)el.value=''});
+  // 搜索框防浏览器密码管理器自动填充：初始只读，用户真正点击/按键才解锁。
+  // 仅靠 autocomplete=off / 去 name 属性无效（Chrome/Safari 会按 placeholder 猜成登录字段）。
+  ['nodeSearch','targetSearch','cmdInput'].forEach(function(id){
+    var el=$(id);if(!el)return;
+    el.value='';el.setAttribute('readonly','readonly');
+    // 浏览器可能在加载后任意时刻填充；用户交互前持续清空，交互后立即停止
+    var ticks=0,t=setInterval(function(){
+      if(!el.hasAttribute('readonly')||++ticks>150){clearInterval(t);return}
+      el.value='';
+    },200);
+    var unlock=function(){el.value='';el.removeAttribute('readonly');clearInterval(t)};
+    el.addEventListener('pointerdown',unlock,{once:true});
+    el.addEventListener('keydown',unlock,{once:true});
+  });
   // 主题三态：服务端配置 > 本地存储 > 跟随系统（默认）
   var mode=CFG.theme||localStorage.getItem('hm_theme_mode')||'system';
   THEME_MODE=(mode==='light'||mode==='dark')?mode:'system';
@@ -2000,13 +2015,7 @@ function runBulk(){
     var b=e.target.closest('.side-link[data-view]');if(!b)return;
     navigate(b.getAttribute('data-view'));
   });
-  // 分组树：点击分组在任意视图下都跳转到节点页并应用筛选
-  $('sidebarGroups').addEventListener('click',function(e){
-    var it=e.target.closest('.side-tree-item');if(!it)return;
-    S.group=it.getAttribute('data-group')||'';
-    if(S.view!=='nodes')navigate('nodes');
-    else{refreshGroupTree();loadStats()}
-  });
+  // 左侧分组树已移除；节点页「分组」下拉框负责筛选（见 nodeGroupFilter 的 change 事件）
   // 顶栏
   $('menuBtn').onclick=function(){
     if(window.innerWidth<900)$('sidebar').classList.toggle('mobile-open');
