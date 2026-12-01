@@ -1498,7 +1498,7 @@ function saveGuestNodes(on){
 /* ---------- 版本更新面板 ---------- */
 function updatePanelHTML(){return ''+
 '<div class="card"><div class="card-body">'+
-'<div class="field-row"><div class="field-row-main">当前面板版本<small>当前构建版本</small></div><div class="field-row-ctl"><span class="badge brand">v'+esc(CFG.version||'dev')+'</span><button class="btn btn-xs" onclick="checkUpdate()">检查更新</button><button class="btn btn-xs btn-primary" id="btnUpdateServer" disabled onclick="updateServer()">更新面板</button></div></div>'+
+'<div class="field-row"><div class="field-row-main">当前面板版本<small>当前构建版本</small></div><div class="field-row-ctl"><span class="badge brand" id="curVersionBadge" title="当前构建版本">v'+esc(CFG.version||'dev')+'</span><button class="btn btn-xs" onclick="checkUpdate()">检查更新</button><button class="btn btn-xs btn-primary" id="btnUpdateServer" disabled onclick="updateServer()">更新面板</button></div></div>'+
 '<div id="updateMsg" class="field-hint" style="display:none"></div>'+
 '</div></div>'+
 '<div class="section-title" style="margin-top:16px">客户端 (Agent) <span class="card-sub">已缓存 <span id="agentBundle">未同步</span> · 后台每 6 小时自动检查同步</span></div>'+
@@ -1520,7 +1520,10 @@ function checkUpdate(silent){
     var m=$('updateMsg');if(!m)return;
     if(d.error){m.style.display='block';m.textContent='检查失败：'+d.error;if(!silent)toast(d.error,'err');return}
     var has=!!d.has_update;
-    m.style.display='block';m.textContent=has?('发现新版本 v'+d.latest+'（当前 v'+d.current+'）'):('当前已是最新版本 v'+d.current);
+    m.style.display='block';m.textContent=has?('发现新版本 '+d.latest+'（当前 v'+d.current+'）'):('当前已是最新版本 v'+d.current);
+    // 徽章显示「可安装的版本」：有新版本时显示新版本号，悬停仍能看到当前版本
+    var badge=$('curVersionBadge');
+    if(badge){badge.textContent='v'+(has?d.latest:d.current);badge.title=has?('当前版本 v'+d.current+'，可更新至 '+d.latest):'当前构建版本'}
     var b=$('btnUpdateServer');if(b)b.disabled=!has;
     if(d.notes&&has)m.textContent+='\n'+d.notes;
   }).catch(function(e){if(!silent)toast(e.message||'检查更新失败','err')});
